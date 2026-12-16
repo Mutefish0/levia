@@ -1,0 +1,198 @@
+import type { AtomicType } from "levia";
+import type { CompilerBackend } from "./backend.js";
+
+export interface AtomicDeclIR {
+  name: string;
+  type: AtomicType;
+  initExpr: string;
+}
+
+export type HookStepIR =
+  | { kind: "memo"; index: number }
+  | { kind: "effect"; index: number };
+
+export interface MemoDeclIR {
+  name: string;
+  type: AtomicType;
+  expr: string;
+  /** 由编译器语义分析自动收集的依赖 */
+  deps: string[];
+}
+
+export interface EffectDeclIR {
+  body: string;
+  deps: string[];
+}
+
+export interface ListFieldIR {
+  name: string;
+  type: AtomicType;
+}
+
+export interface ListDeclIR {
+  name: string;
+  fields: ListFieldIR[];
+  initialItemsExpr?: string;
+}
+
+export interface HostPropBindingIR {
+  propName: string;
+  expr: string;
+  isEvent?: boolean;
+}
+
+export interface HostGuardIR {
+  branchId: string;
+  state: 1 | 2;
+}
+
+export interface IfBranchIR {
+  id: string;
+  testExpr: string;
+  hasAlternate: boolean;
+  parentGuard?: HostGuardIR;
+}
+
+export interface HostNodeIR {
+  id: string;
+  /** Intrinsic element tag name, e.g. "div", "span", "host" */
+  tag?: string;
+  /** Optional parent host id within the same component scope */
+  parentHostId?: string;
+  props: HostPropBindingIR[];
+  guard?: HostGuardIR;
+}
+
+export interface ChildPropIR {
+  propName: string;
+  expr: string;
+  isEvent?: boolean;
+}
+
+export interface ChildComponentIR {
+  id: string;
+  componentName: string;
+  props: ChildPropIR[];
+  guard?: HostGuardIR;
+  /** 若该子组件嵌套在宿主元素内，记录父宿主节点 ID */
+  parentHostId?: string;
+}
+
+export type TemplateOrderItemIR =
+  | { kind: "host"; index: number }
+  | { kind: "child"; index: number }
+  | { kind: "if"; index: number }
+  | { kind: "for"; index: number };
+
+export interface ResourceDeclIR {
+  /** 可选绑定变量名（如 const ctx = useResource(...)） */
+  name?: string;
+  /** create 回调体形式：单表达式或语句块 */
+  createKind: "expr" | "body";
+  /** create 回调源码（不含外层 () =>） */
+  createCode: string;
+  /** dispose 回调可选参数名（如 (res) => ... 中的 res） */
+  disposeParam?: string;
+  /** dispose 回调源码体 */
+  disposeBody: string;
+}
+
+export type InitStepIR =
+  | { kind: "atomic" | "memo" | "effect" | "list" | "resource"; index: number }
+  | { kind: "statement"; code: string; bindings: string[]; mutable?: boolean };
+
+export interface ForLoopIR {
+  /** 子表后缀，如 "List0" */
+  id: string;
+  /** 迭代项变量名，如 "item" */
+  itemName: string;
+  /** 可选索引变量名 */
+  indexName?: string;
+  /** 迭代源表达式，如 "particles" */
+  iterableExpr: string;
+  guard?: HostGuardIR;
+  /** 若该 <List> 嵌套在宿主元素内（如 <tbody>），记录父宿主节点 ID */
+  parentHostId?: string;
+  atomics: AtomicDeclIR[];
+  memos: MemoDeclIR[];
+  effects: EffectDeclIR[];
+  hosts: HostNodeIR[];
+  children?: ChildComponentIR[];
+  branches?: IfBranchIR[];
+  loops?: ForLoopIR[];
+  templateOrder?: TemplateOrderItemIR[];
+  pipeline?: HookStepIR[];
+  init?: InitStepIR[];
+}
+
+export interface PropTypeInfo {
+  name: string;
+  kind: "reactive" | "plain";
+  scalarType?: AtomicType;
+}
+
+export interface ComponentIR {
+  name: string;
+  propsParam?: string;
+  propTypes?: Record<string, PropTypeInfo>;
+  atomics: AtomicDeclIR[];
+  memos: MemoDeclIR[];
+  effects: EffectDeclIR[];
+  lists?: ListDeclIR[];
+  resources?: ResourceDeclIR[];
+  hosts: HostNodeIR[];
+  children?: ChildComponentIR[];
+  branches?: IfBranchIR[];
+  loops?: ForLoopIR[];
+  templateOrder?: TemplateOrderItemIR[];
+  pipeline?: HookStepIR[];
+  init?: InitStepIR[];
+}
+
+export interface ParsedModule {
+  filename: string;
+  components: ComponentIR[];
+  moduleStatements: string[];
+  relativeImports: string[];
+  relativeImportStatements: Array<{
+    spec: string;
+    code: string;
+    sourceStart: number;
+    sourceEnd: number;
+  }>;
+  extraRuntimeImports: string[];
+}
+
+export interface CompileProgramOptions {
+  /** Optional pluggable renderer codegen backend (e.g. `dom()` from `@levia/dom/compiler`). Defaults to `createGenericBackend()`. */
+  backend?: CompilerBackend;
+  /** Additional non-compile-time imports from "levia" (e.g. flush, runWithMountScope) */
+  extraRuntimeImports?: Iterable<string>;
+  /** Transpiled module-level prelude (constants, helpers, non-Levia imports) */
+  prelude?: string;
+}
+
+export interface ProjectLoader {
+  /** Optional pluggable renderer codegen backend (e.g. `dom()` from `@levia/dom/compiler`). */
+  backend?: CompilerBackend;
+  readFile(filePath: string): string;
+  resolveImport(fromFile: string, specifier: string): string | null;
+  /** Optional per-file parsed module cache (reused across Vite HMR updates) */
+  moduleCache?: Map<string, ParsedModule>;
+  entryComponentName?: string;
+  /**
+   * When false (recommended for bundlers like Vite), relative imports pointing to
+   * non-Levia modules (e.g. shared `.ts` utils/stores) are preserved as normal ESM
+   * imports instead of being inlined into the compiled output.
+   * Defaults to true for virtual-filesystem `compileProject`.
+   */
+  inlineNonComponentFiles?: boolean;
+}
+
+export interface CompileResult {
+  code: string;
+  /** Resolved project file paths consumed during project compilation (for Vite addWatchFile) */
+  dependencies?: string[];
+  /** Component names compiled into this module */
+  components?: string[];
+}

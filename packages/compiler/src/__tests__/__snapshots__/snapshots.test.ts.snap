@@ -1,0 +1,1081 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`Levia Vitest Snapshots: Compiled ESM Output & Cross-Module Whole-Program > snapshots a single component with 4-phase scheduler, prev/curr/next columns, and useResource 1`] = `
+"import { createHost, createTable, defineOperator, registerCompact, registerFinalizer, registerRootUnmount, registerRowMutations, registerSink, registerStagingCommit, removeHost, scheduleFlush, setHostProp } from "levia";
+
+export const Counter_Table = createTable({
+  __state: "u8",
+  count: "i32",
+  count__next: "i32",
+  count__prev: "i32",
+  doubled: "i32",
+  doubled__prev: "i32",
+  host0: "ref",
+  host0__c0: "i32",
+  __hostDirty0: "u8",
+  __res_0: "ref",
+  __resAlive0: "u8",
+  __static_props$onLog: "ref",
+});
+let Counter_hasLifecycle = false;
+let Counter_stagedColMask0 = 0;
+let Counter_deltaColMask0 = 0;
+let Counter_prevDeltaColMask0 = 0;
+let Counter_0_hasHostDirty = false;
+
+export function Counter_set_count(id, myGen, rawVal) {
+  if (Counter_Table.alive[id] === 0 || Counter_Table.gen[id] !== myGen) return;
+  const row = Counter_Table.idToRow[id];
+  Counter_Table.cols.count__next[row] = ((rawVal) | 0);
+  Counter_stagedColMask0 |= 1;
+  scheduleFlush();
+}
+
+export function Counter_update_count(id, myGen, fn) {
+  if (Counter_Table.alive[id] === 0 || Counter_Table.gen[id] !== myGen) return;
+  const row = Counter_Table.idToRow[id];
+  Counter_Table.cols.count__next[row] = ((fn(Counter_Table.cols.count__next[row])) | 0);
+  Counter_stagedColMask0 |= 1;
+  scheduleFlush();
+}
+
+const __dispose_stage_0 = registerStagingCommit(() => {
+  const __sm0 = Counter_stagedColMask0;
+  Counter_stagedColMask0 = 0;
+  const __sync0 = Counter_prevDeltaColMask0 & 3;
+  Counter_deltaColMask0 = __sm0;
+  Counter_prevDeltaColMask0 = __sm0;
+  if (((__sm0 | __sync0)) === 0) return;
+  const count = Counter_Table.count;
+  if (count === 0) return;
+  const cols = Counter_Table.cols;
+  if ((__sm0 & 1) !== 0) {
+    const c_count = cols.count;
+    const c_count__next = cols.count__next;
+    const c_count__prev = cols.count__prev;
+    for (let __r = 0; __r < count; __r++) {
+      c_count__prev[__r] = c_count[__r];
+      c_count[__r] = c_count__next[__r];
+    }
+  } else if ((__sync0 & 1) !== 0) {
+    const c_count = cols.count;
+    const c_count__prev = cols.count__prev;
+    for (let __r = 0; __r < count; __r++) {
+      c_count__prev[__r] = c_count[__r];
+    }
+  }
+  if ((__sync0 & 2) !== 0) {
+    const c_doubled = cols.doubled;
+    const c_doubled__prev = cols.doubled__prev;
+    for (let __r = 0; __r < count; __r++) {
+      c_doubled__prev[__r] = c_doubled[__r];
+    }
+  }
+});
+
+const __dispose_op_0 = defineOperator(() => {
+  const count = Counter_Table.count;
+  if (count === 0) return;
+  if (!Counter_hasLifecycle && (Counter_deltaColMask0 & 3) === 0) return;
+  if (!Counter_hasLifecycle) {
+    let __vm0 = 0;
+    let __dm_0_0 = Counter_deltaColMask0;
+    let __segHostDirty = false;
+    if ((__dm_0_0 & 1) !== 0) {
+      const __l0 = Counter_Table.cols.count__prev;
+      const __l1 = Counter_Table.cols.count;
+      const __l2 = Counter_Table.cols.doubled;
+      const __l3 = Counter_Table.cols.doubled__prev;
+      for (let __r = 0; __r < count; __r++) {
+        if (__l0[__r] !== __l1[__r]) {
+          const __prevM0 = __l2[__r];
+          const __nextM0 = ((__l1[__r] * 2) | 0);
+          if (__prevM0 !== __nextM0) { __l3[__r] = __prevM0; __l2[__r] = __nextM0; __vm0 |= 2; __dm_0_0 |= 2; }
+        }
+      }
+    }
+    if ((__dm_0_0 & 2) !== 0) {
+      const __l0 = Counter_Table.cols.doubled__prev;
+      const __l1 = Counter_Table.cols.doubled;
+      const __l2 = Counter_Table.cols.__static_props$onLog;
+      const __l3 = Counter_Table.cols.__hostDirty0;
+      for (let __r = 0; __r < count; __r++) {
+        if (__l0[__r] !== __l1[__r]) {
+          __l2[__r](__l1[__r]);
+          __l3[__r] = 1;
+          __segHostDirty = true;
+        }
+      }
+    }
+    if (__vm0 !== 0) { Counter_deltaColMask0 |= __vm0; Counter_prevDeltaColMask0 |= __vm0; }
+    if (__segHostDirty) Counter_0_hasHostDirty = true;
+    return;
+  }
+  const cols = Counter_Table.cols;
+  const col___state = cols.__state;
+  let __dirty = false;
+  let __vm0 = 0;
+  let __dm_0_0 = Counter_deltaColMask0;
+  let __segHostDirty = false;
+  const __l0 = Counter_Table.cols.count;
+  const __l1 = Counter_Table.cols.count__next;
+  const __l2 = Counter_Table.cols.count__prev;
+  const __l3 = Counter_Table.cols.doubled;
+  const __l4 = Counter_Table.cols.doubled__prev;
+  const __l5 = Counter_Table.cols.__res_0;
+  const __l6 = Counter_Table.cols.__resAlive0;
+  const __l7 = Counter_Table.cols.__static_props$onLog;
+  const __l8 = Counter_Table.cols.__hostDirty0;
+  for (let __r = 0; __r < count; __r++) {
+    const __st = col___state[__r];
+    if (__st === 3) continue;
+    if (__st === 1) {
+      { const __v = ((0) | 0); __l0[__r] = __v; __l1[__r] = __v; if (__l2) __l2[__r] = __v; }
+      { const __v = ((__l0[__r] * 2) | 0); __l3[__r] = __v; if (__l4) __l4[__r] = __v; }
+      { props.onLog(__l3[__r]); }
+      __l5[__r] = (() => {  })();
+      __l6[__r] |= 1;
+      cols.__state[__r] = 2;
+      continue;
+    }
+    if (((__dm_0_0 & 1) !== 0) && (__l2[__r] !== __l0[__r])) {
+      const __prevM = __l3[__r];
+      const __nextM = ((__l0[__r] * 2) | 0);
+      if (__prevM !== __nextM) { __l4[__r] = __prevM; __l3[__r] = __nextM; __vm0 |= 2; __dm_0_0 |= 2; }
+    }
+    if (((__dm_0_0 & 2) !== 0) && (__l4[__r] !== __l3[__r])) {
+      __l7[__r](__l3[__r]);
+    }
+    if (((__dm_0_0 & 2) !== 0) && (__l4[__r] !== __l3[__r])) { __l8[__r] = 1; __segHostDirty = true; }
+  }
+  if (__vm0 !== 0) { Counter_deltaColMask0 |= __vm0; Counter_prevDeltaColMask0 |= __vm0; }
+  if (__segHostDirty) Counter_0_hasHostDirty = true;
+  if (__dirty) scheduleFlush();
+});
+
+const __dispose_sink_0 = registerSink(() => {
+  const count = Counter_Table.count;
+  if (count === 0) return;
+  if (!Counter_hasLifecycle && !Counter_0_hasHostDirty) return;
+  Counter_0_hasHostDirty = false;
+  if (!Counter_hasLifecycle) {
+    const __l0 = Counter_Table.cols.__hostDirty0;
+    const __l1 = Counter_Table.cols.doubled;
+    const __l2 = Counter_Table.cols.host0__c0;
+    const __l3 = Counter_Table.cols.host0;
+    for (let __r = 0; __r < count; __r++) {
+      if (__l0[__r] !== 0) {
+        __l0[__r] = 0;
+        const __v0 = __l1[__r];
+        if (__l2[__r] !== __v0) { __l2[__r] = __v0; setHostProp(__l3[__r], "value", __v0); }
+      }
+    }
+    return;
+  }
+  const cols = Counter_Table.cols;
+  const col___state = cols.__state;
+  const __rowToId = Counter_Table.rowToId;
+  const __gen = Counter_Table.gen;
+  const __l0 = Counter_Table.cols.host0;
+  const __l1 = Counter_Table.cols.doubled;
+  const __l2 = Counter_Table.cols.host0__c0;
+  const __l3 = Counter_Table.cols.count;
+  const __l4 = Counter_Table.idToRow;
+  const __l5 = Counter_Table.cols.__hostDirty0;
+  for (let __r = 0; __r < count; __r++) {
+    const __id = __rowToId[__r];
+    const __myGen = __gen[__id];
+    if (col___state[__r] === 3) {
+      if (__l0[__r] !== null) { removeHost(__l0[__r]); __l0[__r] = null; }
+      continue;
+    }
+    if (__l0[__r] === null) {
+      const __h = createHost();
+      const __v0 = __l1[__r];
+      __l2[__r] = __v0;
+      setHostProp(__h, "value", __v0);
+      setHostProp(__h, "onInc", () => {
+              Counter_set_count(__id, __myGen, __l3[__l4[__id]] + 1);
+            });
+      __l5[__r] &= ~1;
+      __l0[__r] = __h;
+    } else {
+      if (__l5[__r] !== 0) {
+        __l5[__r] = 0;
+        const __v0 = __l1[__r];
+        if (__l2[__r] !== __v0) { __l2[__r] = __v0; setHostProp(__l0[__r], "value", __v0); }
+      }
+    }
+  }
+});
+
+const __dispose_finalizer_0 = registerFinalizer(() => {
+  if (!Counter_hasLifecycle) return;
+  const count = Counter_Table.count;
+  const cols = Counter_Table.cols;
+  for (let __r = 0; __r < count; __r++) {
+    if (cols.__state[__r] !== 3) continue;
+    if (cols.__resAlive0[__r] & 1) {
+      cols.__resAlive0[__r] &= ~1;
+      const __resVal = cols.__res_0[__r]; cols.__res_0[__r] = null;
+      {
+        Counter_Table.cols.__static_props$onLog[__r](-Counter_Table.cols.count[__r]);
+      }
+    }
+  }
+});
+
+const __dispose_compact_0 = registerCompact(() => {
+  if (!Counter_hasLifecycle) return;
+  Counter_hasLifecycle = false;
+  const cols = Counter_Table.cols;
+  let toFree = null;
+  const __stCol = cols.__state;
+  const __cnt = Counter_Table.count;
+  for (let __r = 0; __r < __cnt; __r++) {
+    if (__stCol[__r] === 3) {
+      if (toFree === null) toFree = [];
+      toFree.push(Counter_Table.rowToId[__r]);
+    }
+  }
+  if (toFree !== null) {
+    if (toFree.length === __cnt) {
+      Counter_Table.reset();
+    } else {
+      for (let i = 0; i < toFree.length; i++) {
+        Counter_Table.free(toFree[i]);
+      }
+    }
+  }
+});
+
+export function Counter(props) {
+  const __rootId = Counter_Table.alloc();
+  const __rootRow = Counter_Table.idToRow[__rootId];
+  const __rootGen = Counter_Table.gen[__rootId];
+  Counter_Table.cols.__hostDirty0[__rootRow] = 0;
+  Counter_Table.cols.__static_props$onLog[__rootRow] = props.onLog;
+  let __rootHost = null;
+  {
+    const __id = __rootId;
+    const __r = __rootRow;
+    const __myGen = __rootGen;
+    const cols = Counter_Table.cols;
+    { const __v = ((0) | 0); Counter_Table.cols.count[__r] = __v; Counter_Table.cols.count__next[__r] = __v; if (Counter_Table.cols.count__prev) Counter_Table.cols.count__prev[__r] = __v; }
+    { const __v = ((Counter_Table.cols.count[__r] * 2) | 0); Counter_Table.cols.doubled[__r] = __v; if (Counter_Table.cols.doubled__prev) Counter_Table.cols.doubled__prev[__r] = __v; }
+    { props.onLog(Counter_Table.cols.doubled[__r]); }
+    Counter_Table.cols.__res_0[__r] = (() => {  })();
+    Counter_Table.cols.__resAlive0[__r] |= 1;
+    {
+      const __h = createHost();
+      const __v0 = Counter_Table.cols.doubled[__r];
+      Counter_Table.cols.host0__c0[__r] = __v0;
+      setHostProp(__h, "value", __v0);
+      setHostProp(__h, "onInc", () => {
+              Counter_set_count(__id, __myGen, Counter_Table.cols.count[Counter_Table.idToRow[__id]] + 1);
+            });
+      Counter_Table.cols.__hostDirty0[__r] &= ~1;
+      Counter_Table.cols.host0[__r] = __h;
+      if (__rootHost === null) __rootHost = Counter_Table.cols.host0[__r];
+    }
+  }
+  Counter_Table.cols.__state[__rootRow] = 2;
+  registerRootUnmount(() => Counter_unmount(__rootId));
+  return __rootHost;
+}
+
+export function Counter_unmount(id) {
+  if (Counter_Table.alive[id] === 0) return;
+  Counter_Table.cols.__state[Counter_Table.idToRow[id]] = 3;
+  Counter_hasLifecycle = true;
+  scheduleFlush();
+}
+
+export function Counter_dispose() {
+  __dispose_stage_0();
+  __dispose_op_0();
+  __dispose_sink_0();
+  __dispose_finalizer_0();
+  __dispose_compact_0();
+  Counter_Table.reset();
+  Counter_hasLifecycle = false;
+  Counter_stagedColMask0 = 0;
+  Counter_deltaColMask0 = 0;
+  Counter_prevDeltaColMask0 = 0;
+  Counter_0_hasHostDirty = false;
+}"
+`;
+
+exports[`Levia Vitest Snapshots: Compiled ESM Output & Cross-Module Whole-Program > snapshots cross-module compileProject (App.tsx -> ./Card.tsx + ./Panel.tsx) and executes Card1 -> Panel -> Card2 1`] = `
+"import { createHost, createList, createTable, defineOperator, registerCompact, registerFinalizer, registerRootUnmount, registerRowMutations, registerSink, registerStagingCommit, removeHost, scheduleFlush, setHostProp, swapHosts } from "levia";
+
+export const App_Table = createTable({
+  __state: "u8",
+  tick: "i32",
+  tick__next: "i32",
+  tick__prev: "i32",
+  __list_list1: "ref",
+  __list_list2: "ref",
+  host0: "ref",
+  c1_host0: "ref",
+  __res_c1_0: "ref",
+  __resAlive0: "u8",
+  __static_props$log: "ref",
+});
+let App_hasLifecycle = false;
+let App_stagedColMask0 = 0;
+let App_deltaColMask0 = 0;
+let App_prevDeltaColMask0 = 0;
+
+export function App_set_tick(id, myGen, rawVal) {
+  if (App_Table.alive[id] === 0 || App_Table.gen[id] !== myGen) return;
+  const row = App_Table.idToRow[id];
+  App_Table.cols.tick__next[row] = ((rawVal) | 0);
+  App_stagedColMask0 |= 1;
+  scheduleFlush();
+}
+
+export function App_update_tick(id, myGen, fn) {
+  if (App_Table.alive[id] === 0 || App_Table.gen[id] !== myGen) return;
+  const row = App_Table.idToRow[id];
+  App_Table.cols.tick__next[row] = ((fn(App_Table.cols.tick__next[row])) | 0);
+  App_stagedColMask0 |= 1;
+  scheduleFlush();
+}
+
+export const App_List0_Table = createTable({
+  __state: "u8",
+  __parentId: "u32",
+  __listItemId: "u32",
+  __item_tag: "i32",
+  c0_host0: "ref",
+  __res_c0_0: "ref",
+  __resAlive0: "u8",
+});
+let App_List0_hasLifecycle = false;
+const App_List0_itemToEntity = new Map();
+const App_List0_pendingSwaps = [];
+
+export const App_List1_Table = createTable({
+  __state: "u8",
+  __parentId: "u32",
+  __listItemId: "u32",
+  __item_tag: "i32",
+  c2_host0: "ref",
+  __res_c2_0: "ref",
+  __resAlive0: "u8",
+});
+let App_List1_hasLifecycle = false;
+const App_List1_itemToEntity = new Map();
+const App_List1_pendingSwaps = [];
+
+const __dispose_stage_0 = registerStagingCommit(() => {
+  const __sm0 = App_stagedColMask0;
+  App_stagedColMask0 = 0;
+  const __sync0 = App_prevDeltaColMask0 & 1;
+  App_deltaColMask0 = __sm0;
+  App_prevDeltaColMask0 = __sm0;
+  if (((__sm0 | __sync0)) === 0) return;
+  const count = App_Table.count;
+  if (count === 0) return;
+  const cols = App_Table.cols;
+  if ((__sm0 & 1) !== 0) {
+    const c_tick = cols.tick;
+    const c_tick__next = cols.tick__next;
+    const c_tick__prev = cols.tick__prev;
+    for (let __r = 0; __r < count; __r++) {
+      c_tick__prev[__r] = c_tick[__r];
+      c_tick[__r] = c_tick__next[__r];
+    }
+  } else if ((__sync0 & 1) !== 0) {
+    const c_tick = cols.tick;
+    const c_tick__prev = cols.tick__prev;
+    for (let __r = 0; __r < count; __r++) {
+      c_tick__prev[__r] = c_tick[__r];
+    }
+  }
+});
+
+const __dispose_mutations = registerRowMutations(() => {
+  for (let __pr = 0; __pr < App_Table.count; __pr++) {
+    const __pid = App_Table.rowToId[__pr];
+    const __pState = App_Table.cols.__state[__pr];
+    const __lst = App_Table.cols.__list_list1[__pr];
+    if (!__lst) continue;
+    if (__pState === 3) {
+      for (let __cr = 0; __cr < App_List0_Table.count; __cr++) {
+        if (App_List0_Table.cols.__parentId[__cr] === __pid) { App_List0_Table.cols.__state[__cr] = 3; App_List0_hasLifecycle = true; }
+      }
+      continue;
+    }
+    const __batch = __lst.applyCommands();
+    for (let __i = 0; __i < __batch.removed.length; __i++) {
+      const __eid = App_List0_itemToEntity.get(__batch.removed[__i]);
+      if (__eid !== undefined && App_List0_Table.alive[__eid] !== 0) {
+        App_List0_Table.cols.__state[App_List0_Table.idToRow[__eid]] = 3;
+        App_List0_hasLifecycle = true;
+      }
+    }
+    if (__batch.added.length > 0) App_List0_Table.reserve(App_List0_Table.count + __batch.added.length);
+    for (let __i = 0; __i < __batch.added.length; __i++) {
+      const __item = __batch.added[__i];
+      const __eid = App_List0_Table.alloc();
+      const __cr = App_List0_Table.idToRow[__eid];
+      App_List0_itemToEntity.set(__item.id, __eid);
+      App_List0_Table.cols.__parentId[__cr] = __pid;
+      App_List0_Table.cols.__listItemId[__cr] = __item.id;
+      App_List0_Table.cols.__item_tag[__cr] = ((__item.tag) | 0);
+      App_List0_Table.cols.__state[__cr] = 1;
+      App_List0_hasLifecycle = true;
+    }
+    if (__batch.swapped) {
+      for (let __i = 0; __i < __batch.swapped.length; __i++) {
+        const __pair = __batch.swapped[__i];
+        const __eidA = App_List0_itemToEntity.get(__pair[0]);
+        const __eidB = App_List0_itemToEntity.get(__pair[1]);
+        if (__eidA !== undefined && __eidB !== undefined && App_List0_Table.alive[__eidA] !== 0 && App_List0_Table.alive[__eidB] !== 0) {
+          App_List0_pendingSwaps.push(__eidA, __eidB);
+          App_List0_hasLifecycle = true;
+        }
+      }
+    }
+  }
+  for (let __pr = 0; __pr < App_Table.count; __pr++) {
+    const __pid = App_Table.rowToId[__pr];
+    const __pState = App_Table.cols.__state[__pr];
+    const __lst = App_Table.cols.__list_list2[__pr];
+    if (!__lst) continue;
+    if (__pState === 3) {
+      for (let __cr = 0; __cr < App_List1_Table.count; __cr++) {
+        if (App_List1_Table.cols.__parentId[__cr] === __pid) { App_List1_Table.cols.__state[__cr] = 3; App_List1_hasLifecycle = true; }
+      }
+      continue;
+    }
+    const __batch = __lst.applyCommands();
+    for (let __i = 0; __i < __batch.removed.length; __i++) {
+      const __eid = App_List1_itemToEntity.get(__batch.removed[__i]);
+      if (__eid !== undefined && App_List1_Table.alive[__eid] !== 0) {
+        App_List1_Table.cols.__state[App_List1_Table.idToRow[__eid]] = 3;
+        App_List1_hasLifecycle = true;
+      }
+    }
+    if (__batch.added.length > 0) App_List1_Table.reserve(App_List1_Table.count + __batch.added.length);
+    for (let __i = 0; __i < __batch.added.length; __i++) {
+      const __item = __batch.added[__i];
+      const __eid = App_List1_Table.alloc();
+      const __cr = App_List1_Table.idToRow[__eid];
+      App_List1_itemToEntity.set(__item.id, __eid);
+      App_List1_Table.cols.__parentId[__cr] = __pid;
+      App_List1_Table.cols.__listItemId[__cr] = __item.id;
+      App_List1_Table.cols.__item_tag[__cr] = ((__item.tag) | 0);
+      App_List1_Table.cols.__state[__cr] = 1;
+      App_List1_hasLifecycle = true;
+    }
+    if (__batch.swapped) {
+      for (let __i = 0; __i < __batch.swapped.length; __i++) {
+        const __pair = __batch.swapped[__i];
+        const __eidA = App_List1_itemToEntity.get(__pair[0]);
+        const __eidB = App_List1_itemToEntity.get(__pair[1]);
+        if (__eidA !== undefined && __eidB !== undefined && App_List1_Table.alive[__eidA] !== 0 && App_List1_Table.alive[__eidB] !== 0) {
+          App_List1_pendingSwaps.push(__eidA, __eidB);
+          App_List1_hasLifecycle = true;
+        }
+      }
+    }
+  }
+});
+
+const __dispose_op_0 = defineOperator(() => {
+  const count = App_Table.count;
+  if (count === 0) return;
+  if (!App_hasLifecycle) return;
+  const cols = App_Table.cols;
+  const col___state = cols.__state;
+  let __dirty = false;
+  const __l0 = App_Table.cols.tick;
+  const __l1 = App_Table.cols.tick__next;
+  const __l2 = App_Table.cols.tick__prev;
+  const __l3 = App_Table.cols.__list_list1;
+  const __l4 = App_Table.cols.__list_list2;
+  for (let __r = 0; __r < count; __r++) {
+    const __st = col___state[__r];
+    if (__st === 3) continue;
+    if (__st === 1) {
+      { const __v = ((0) | 0); __l0[__r] = __v; __l1[__r] = __v; if (__l2) __l2[__r] = __v; }
+      __l3[__r] = createList([{"name":"tag","type":"i32"}], [{ tag: 1 }]);
+      __l4[__r] = createList([{"name":"tag","type":"i32"}], [{ tag: 2 }]);
+      continue;
+    }
+  }
+  if (__dirty) scheduleFlush();
+});
+
+const __dispose_op_1 = defineOperator(() => {
+  const count = App_List0_Table.count;
+  if (count === 0) return;
+  if (!App_List0_hasLifecycle && (App_deltaColMask0 & 1) === 0) return;
+  if (!App_List0_hasLifecycle) {
+    const __l0 = App_Table.cols.tick__prev;
+    const __l1 = App_Table.idToRow;
+    const __l2 = App_List0_Table.cols.__parentId;
+    const __l3 = App_Table.cols.tick;
+    const __l4 = App_Table.cols.__static_props$log;
+    const __l5 = App_List0_Table.cols.__item_tag;
+    for (let __r = 0; __r < count; __r++) {
+      const __pRow = __l1[__l2[__r]];
+      if (__l0[__pRow] !== __l3[__pRow]) {
+        if (__l3[__pRow] > 0) __l4[__pRow]("upd:Card" + __l5[__r]);
+      }
+    }
+    return;
+  }
+  const cols = App_List0_Table.cols;
+  const col___state = cols.__state;
+  let __dirty = false;
+  let __dm_0_0 = App_deltaColMask0;
+  const __l0 = App_List0_Table.cols.__res_c0_0;
+  const __l1 = App_Table.cols.__static_props$log;
+  const __l2 = App_Table.idToRow;
+  const __l3 = App_List0_Table.cols.__parentId;
+  const __l4 = App_List0_Table.cols.__item_tag;
+  const __l5 = App_List0_Table.cols.__resAlive0;
+  const __l6 = App_Table.cols.tick;
+  const __l7 = App_Table.cols.tick__prev;
+  for (let __r = 0; __r < count; __r++) {
+    const __st = col___state[__r];
+    if (__st === 3) continue;
+    const __pRow = __l2[__l3[__r]];
+    if (__st === 1) {
+      __l0[__r] = (() => { __l1[__pRow]("init:Card" + __l4[__r]); })();
+      __l5[__r] |= 1;
+      { if (__l6[__pRow] > 0) __l1[__pRow]("upd:Card" + __l4[__r]); }
+      cols.__state[__r] = 2;
+      continue;
+    }
+    if (__l7[__pRow] !== __l6[__pRow]) {
+      if (__l6[__pRow] > 0) __l1[__pRow]("upd:Card" + __l4[__r]);
+    }
+  }
+  if (__dirty) scheduleFlush();
+});
+
+const __dispose_op_2 = defineOperator(() => {
+  const count = App_Table.count;
+  if (count === 0) return;
+  if (!App_hasLifecycle && (App_deltaColMask0 & 1) === 0) return;
+  if (!App_hasLifecycle) {
+    const __l0 = App_Table.cols.tick__prev;
+    const __l1 = App_Table.cols.tick;
+    const __l2 = App_Table.cols.__static_props$log;
+    for (let __r = 0; __r < count; __r++) {
+      if (__l0[__r] !== __l1[__r]) {
+        if (__l1[__r] > 0) __l2[__r]("upd:Panel");
+      }
+    }
+    return;
+  }
+  const cols = App_Table.cols;
+  const col___state = cols.__state;
+  let __dirty = false;
+  let __dm_0_0 = App_deltaColMask0;
+  const __l0 = App_Table.cols.__res_c1_0;
+  const __l1 = App_Table.cols.__static_props$log;
+  const __l2 = App_Table.cols.__resAlive0;
+  const __l3 = App_Table.cols.tick;
+  const __l4 = App_Table.cols.tick__prev;
+  for (let __r = 0; __r < count; __r++) {
+    const __st = col___state[__r];
+    if (__st === 3) continue;
+    if (__st === 1) {
+      __l0[__r] = (() => { __l1[__r]("init:Panel"); })();
+      __l2[__r] |= 1;
+      { if (__l3[__r] > 0) __l1[__r]("upd:Panel"); }
+      continue;
+    }
+    if (__l4[__r] !== __l3[__r]) {
+      if (__l3[__r] > 0) __l1[__r]("upd:Panel");
+    }
+  }
+  if (__dirty) scheduleFlush();
+});
+
+const __dispose_op_3 = defineOperator(() => {
+  const count = App_List1_Table.count;
+  if (count === 0) return;
+  if (!App_List1_hasLifecycle && (App_deltaColMask0 & 1) === 0) return;
+  if (!App_List1_hasLifecycle) {
+    const __l0 = App_Table.cols.tick__prev;
+    const __l1 = App_Table.idToRow;
+    const __l2 = App_List1_Table.cols.__parentId;
+    const __l3 = App_Table.cols.tick;
+    const __l4 = App_Table.cols.__static_props$log;
+    const __l5 = App_List1_Table.cols.__item_tag;
+    for (let __r = 0; __r < count; __r++) {
+      const __pRow = __l1[__l2[__r]];
+      if (__l0[__pRow] !== __l3[__pRow]) {
+        if (__l3[__pRow] > 0) __l4[__pRow]("upd:Card" + __l5[__r]);
+      }
+    }
+    return;
+  }
+  const cols = App_List1_Table.cols;
+  const col___state = cols.__state;
+  let __dirty = false;
+  let __dm_0_0 = App_deltaColMask0;
+  const __l0 = App_List1_Table.cols.__res_c2_0;
+  const __l1 = App_Table.cols.__static_props$log;
+  const __l2 = App_Table.idToRow;
+  const __l3 = App_List1_Table.cols.__parentId;
+  const __l4 = App_List1_Table.cols.__item_tag;
+  const __l5 = App_List1_Table.cols.__resAlive0;
+  const __l6 = App_Table.cols.tick;
+  const __l7 = App_Table.cols.tick__prev;
+  for (let __r = 0; __r < count; __r++) {
+    const __st = col___state[__r];
+    if (__st === 3) continue;
+    const __pRow = __l2[__l3[__r]];
+    if (__st === 1) {
+      __l0[__r] = (() => { __l1[__pRow]("init:Card" + __l4[__r]); })();
+      __l5[__r] |= 1;
+      { if (__l6[__pRow] > 0) __l1[__pRow]("upd:Card" + __l4[__r]); }
+      cols.__state[__r] = 2;
+      continue;
+    }
+    if (__l7[__pRow] !== __l6[__pRow]) {
+      if (__l6[__pRow] > 0) __l1[__pRow]("upd:Card" + __l4[__r]);
+    }
+  }
+  if (__dirty) scheduleFlush();
+});
+
+const __dispose_op_4 = defineOperator(() => {
+  const count = App_Table.count;
+  if (count === 0) return;
+  if (!App_hasLifecycle) return;
+  const cols = App_Table.cols;
+  const col___state = cols.__state;
+  let __dirty = false;
+  for (let __r = 0; __r < count; __r++) {
+    const __st = col___state[__r];
+    if (__st === 3) continue;
+    if (__st === 1) {
+      cols.__state[__r] = 2;
+      continue;
+    }
+  }
+  if (__dirty) scheduleFlush();
+});
+
+const __dispose_sink_0 = registerSink(() => {
+  const count = App_Table.count;
+  if (count === 0) return;
+  if (!App_hasLifecycle) return;
+  const cols = App_Table.cols;
+  const col___state = cols.__state;
+  const __rowToId = App_Table.rowToId;
+  const __gen = App_Table.gen;
+  const __l0 = App_Table.cols.host0;
+  const __l1 = App_Table.cols.tick;
+  const __l2 = App_Table.idToRow;
+  for (let __r = 0; __r < count; __r++) {
+    const __id = __rowToId[__r];
+    const __myGen = __gen[__id];
+    if (col___state[__r] === 3) {
+      if (__l0[__r] !== null) { removeHost(__l0[__r]); __l0[__r] = null; }
+      continue;
+    }
+    if (__l0[__r] === null) {
+      const __h = createHost();
+      setHostProp(__h, "kind", "root");
+      setHostProp(__h, "onTick", () => { App_set_tick(__id, __myGen, __l1[__l2[__id]] + 1); });
+      __l0[__r] = __h;
+    }
+  }
+});
+
+const __dispose_sink_1 = registerSink(() => {
+  const count = App_List0_Table.count;
+  if (count === 0) return;
+  if (!App_List0_hasLifecycle) return;
+  const cols = App_List0_Table.cols;
+  const col___state = cols.__state;
+  const __l0 = App_List0_Table.cols.c0_host0;
+  const __l1 = App_Table.idToRow;
+  const __l2 = App_List0_Table.cols.__parentId;
+  const __l3 = App_Table.cols.c1_host0;
+  const __l4 = App_List0_Table.cols.__item_tag;
+  for (let __r = 0; __r < count; __r++) {
+    if (col___state[__r] === 3) {
+      if (__l0[__r] !== null) { removeHost(__l0[__r]); __l0[__r] = null; }
+      continue;
+    }
+    if (__l0[__r] === null) {
+      const __pRow = __l1[__l2[__r]];
+      const __h = createHost(undefined, { before: __pRow >= 0 ? __l3[__pRow] : null });
+      setHostProp(__h, "kind", "card");
+      setHostProp(__h, "tag", __l4[__r]);
+      __l0[__r] = __h;
+    }
+  }
+  if (App_List0_pendingSwaps.length > 0) {
+    for (let __i = 0; __i < App_List0_pendingSwaps.length; __i += 2) {
+      const __eA = App_List0_pendingSwaps[__i];
+      const __eB = App_List0_pendingSwaps[__i + 1];
+      if (App_List0_Table.alive[__eA] !== 0 && App_List0_Table.alive[__eB] !== 0) {
+        const __rA = App_List0_Table.idToRow[__eA];
+        const __rB = App_List0_Table.idToRow[__eB];
+        if (cols.__state[__rA] === 2 && cols.__state[__rB] === 2) {
+          if (cols.c0_host0[__rA] !== null && cols.c0_host0[__rB] !== null) swapHosts(cols.c0_host0[__rA], cols.c0_host0[__rB]);
+        }
+      }
+    }
+    App_List0_pendingSwaps.length = 0;
+  }
+});
+
+const __dispose_sink_2 = registerSink(() => {
+  const count = App_Table.count;
+  if (count === 0) return;
+  if (!App_hasLifecycle) return;
+  const cols = App_Table.cols;
+  const col___state = cols.__state;
+  const __l0 = App_Table.cols.c1_host0;
+  for (let __r = 0; __r < count; __r++) {
+    if (col___state[__r] === 3) {
+      if (__l0[__r] !== null) { removeHost(__l0[__r]); __l0[__r] = null; }
+      continue;
+    }
+    if (__l0[__r] === null) {
+      const __h = createHost();
+      setHostProp(__h, "kind", "panel");
+      __l0[__r] = __h;
+    }
+  }
+});
+
+const __dispose_sink_3 = registerSink(() => {
+  const count = App_List1_Table.count;
+  if (count === 0) return;
+  if (!App_List1_hasLifecycle) return;
+  const cols = App_List1_Table.cols;
+  const col___state = cols.__state;
+  const __l0 = App_List1_Table.cols.c2_host0;
+  const __l1 = App_List1_Table.cols.__item_tag;
+  for (let __r = 0; __r < count; __r++) {
+    if (col___state[__r] === 3) {
+      if (__l0[__r] !== null) { removeHost(__l0[__r]); __l0[__r] = null; }
+      continue;
+    }
+    if (__l0[__r] === null) {
+      const __h = createHost();
+      setHostProp(__h, "kind", "card");
+      setHostProp(__h, "tag", __l1[__r]);
+      __l0[__r] = __h;
+    }
+  }
+  if (App_List1_pendingSwaps.length > 0) {
+    for (let __i = 0; __i < App_List1_pendingSwaps.length; __i += 2) {
+      const __eA = App_List1_pendingSwaps[__i];
+      const __eB = App_List1_pendingSwaps[__i + 1];
+      if (App_List1_Table.alive[__eA] !== 0 && App_List1_Table.alive[__eB] !== 0) {
+        const __rA = App_List1_Table.idToRow[__eA];
+        const __rB = App_List1_Table.idToRow[__eB];
+        if (cols.__state[__rA] === 2 && cols.__state[__rB] === 2) {
+          if (cols.c2_host0[__rA] !== null && cols.c2_host0[__rB] !== null) swapHosts(cols.c2_host0[__rA], cols.c2_host0[__rB]);
+        }
+      }
+    }
+    App_List1_pendingSwaps.length = 0;
+  }
+});
+
+const __dispose_finalizer_1 = registerFinalizer(() => {
+  if (!App_List0_hasLifecycle) return;
+  const count = App_List0_Table.count;
+  const cols = App_List0_Table.cols;
+  for (let __r = 0; __r < count; __r++) {
+    if (cols.__state[__r] !== 3) continue;
+    if (cols.__resAlive0[__r] & 1) {
+      cols.__resAlive0[__r] &= ~1;
+      const __resVal = cols.__res_c0_0[__r]; cols.__res_c0_0[__r] = null;
+      {
+        App_Table.cols.__static_props$log[App_Table.idToRow[App_List0_Table.cols.__parentId[__r]]]("clean:Card" + App_List0_Table.cols.__item_tag[__r]);
+      }
+    }
+  }
+});
+
+const __dispose_finalizer_2 = registerFinalizer(() => {
+  if (!App_hasLifecycle) return;
+  const count = App_Table.count;
+  const cols = App_Table.cols;
+  for (let __r = 0; __r < count; __r++) {
+    if (cols.__state[__r] !== 3) continue;
+    if (cols.__resAlive0[__r] & 1) {
+      cols.__resAlive0[__r] &= ~1;
+      const __resVal = cols.__res_c1_0[__r]; cols.__res_c1_0[__r] = null;
+      {
+        App_Table.cols.__static_props$log[__r]("clean:Panel");
+      }
+    }
+  }
+});
+
+const __dispose_finalizer_3 = registerFinalizer(() => {
+  if (!App_List1_hasLifecycle) return;
+  const count = App_List1_Table.count;
+  const cols = App_List1_Table.cols;
+  for (let __r = 0; __r < count; __r++) {
+    if (cols.__state[__r] !== 3) continue;
+    if (cols.__resAlive0[__r] & 1) {
+      cols.__resAlive0[__r] &= ~1;
+      const __resVal = cols.__res_c2_0[__r]; cols.__res_c2_0[__r] = null;
+      {
+        App_Table.cols.__static_props$log[App_Table.idToRow[App_List1_Table.cols.__parentId[__r]]]("clean:Card" + App_List1_Table.cols.__item_tag[__r]);
+      }
+    }
+  }
+});
+
+const __dispose_compact_0 = registerCompact(() => {
+  if (!App_hasLifecycle) return;
+  App_hasLifecycle = false;
+  const cols = App_Table.cols;
+  let toFree = null;
+  const __stCol = cols.__state;
+  const __cnt = App_Table.count;
+  for (let __r = 0; __r < __cnt; __r++) {
+    if (__stCol[__r] === 3) {
+      if (toFree === null) toFree = [];
+      toFree.push(App_Table.rowToId[__r]);
+    }
+  }
+  if (toFree !== null) {
+    if (toFree.length === __cnt) {
+      App_Table.reset();
+    } else {
+      for (let i = 0; i < toFree.length; i++) {
+        App_Table.free(toFree[i]);
+      }
+    }
+  }
+});
+
+const __dispose_compact_1 = registerCompact(() => {
+  if (!App_List0_hasLifecycle) return;
+  App_List0_hasLifecycle = false;
+  const cols = App_List0_Table.cols;
+  let toFree = null;
+  const __stCol = cols.__state;
+  const __cnt = App_List0_Table.count;
+  for (let __r = 0; __r < __cnt; __r++) {
+    if (__stCol[__r] === 3) {
+      if (toFree === null) toFree = [];
+      toFree.push(App_List0_Table.rowToId[__r]);
+    }
+  }
+  if (toFree !== null) {
+    if (toFree.length === __cnt) {
+      App_List0_Table.reset();
+      App_List0_itemToEntity.clear();
+    } else {
+      for (let i = 0; i < toFree.length; i++) {
+        const __fid = toFree[i];
+        const __fr = App_List0_Table.idToRow[__fid];
+        const __itemId = cols.__listItemId[__fr];
+        if (App_List0_itemToEntity.get(__itemId) === __fid) App_List0_itemToEntity.delete(__itemId);
+        App_List0_Table.free(__fid);
+      }
+    }
+  }
+});
+
+const __dispose_compact_2 = registerCompact(() => {
+  if (!App_List1_hasLifecycle) return;
+  App_List1_hasLifecycle = false;
+  const cols = App_List1_Table.cols;
+  let toFree = null;
+  const __stCol = cols.__state;
+  const __cnt = App_List1_Table.count;
+  for (let __r = 0; __r < __cnt; __r++) {
+    if (__stCol[__r] === 3) {
+      if (toFree === null) toFree = [];
+      toFree.push(App_List1_Table.rowToId[__r]);
+    }
+  }
+  if (toFree !== null) {
+    if (toFree.length === __cnt) {
+      App_List1_Table.reset();
+      App_List1_itemToEntity.clear();
+    } else {
+      for (let i = 0; i < toFree.length; i++) {
+        const __fid = toFree[i];
+        const __fr = App_List1_Table.idToRow[__fid];
+        const __itemId = cols.__listItemId[__fr];
+        if (App_List1_itemToEntity.get(__itemId) === __fid) App_List1_itemToEntity.delete(__itemId);
+        App_List1_Table.free(__fid);
+      }
+    }
+  }
+});
+
+export function App(props) {
+  const __rootId = App_Table.alloc();
+  const __rootRow = App_Table.idToRow[__rootId];
+  const __rootGen = App_Table.gen[__rootId];
+  App_Table.cols.__static_props$log[__rootRow] = props.log;
+  let __rootHost = null;
+  {
+    const __id = __rootId;
+    const __r = __rootRow;
+    const __myGen = __rootGen;
+    const cols = App_Table.cols;
+    { const __v = ((0) | 0); App_Table.cols.tick[__r] = __v; App_Table.cols.tick__next[__r] = __v; if (App_Table.cols.tick__prev) App_Table.cols.tick__prev[__r] = __v; }
+    App_Table.cols.__list_list1[__r] = createList([{"name":"tag","type":"i32"}], [{ tag: 1 }]);
+    App_Table.cols.__list_list2[__r] = createList([{"name":"tag","type":"i32"}], [{ tag: 2 }]);
+    {
+      const __h = createHost();
+      setHostProp(__h, "kind", "root");
+      setHostProp(__h, "onTick", () => { App_set_tick(__id, __myGen, App_Table.cols.tick[App_Table.idToRow[__id]] + 1); });
+      App_Table.cols.host0[__r] = __h;
+      if (__rootHost === null) __rootHost = App_Table.cols.host0[__r];
+    }
+  }
+  for (let __pr = 0; __pr < App_Table.count; __pr++) {
+    const __pid = App_Table.rowToId[__pr];
+    const __lst = App_Table.cols.__list_list1[__pr];
+    if (!__lst) continue;
+    for (const __item of __lst) {
+      const __id = App_List0_Table.alloc();
+      const __r = App_List0_Table.idToRow[__id];
+      App_List0_itemToEntity.set(__item.id, __id);
+      App_List0_Table.cols.__parentId[__r] = __pid;
+      App_List0_Table.cols.__listItemId[__r] = __item.id;
+      App_List0_Table.cols.__item_tag[__r] = ((__item.tag) | 0);
+      App_List0_Table.cols.__state[__r] = 1;
+    }
+  }
+  for (let __r = 0; __r < App_List0_Table.count; __r++) {
+    const __id = App_List0_Table.rowToId[__r];
+    const __myGen = App_List0_Table.gen[__id];
+    const cols = App_List0_Table.cols;
+    App_List0_Table.cols.__res_c0_0[__r] = (() => { App_Table.cols.__static_props$log[App_Table.idToRow[App_List0_Table.cols.__parentId[__r]]]("init:Card" + App_List0_Table.cols.__item_tag[__r]); })();
+    App_List0_Table.cols.__resAlive0[__r] |= 1;
+    { if (App_Table.cols.tick[App_Table.idToRow[App_List0_Table.cols.__parentId[__r]]] > 0) App_Table.cols.__static_props$log[App_Table.idToRow[App_List0_Table.cols.__parentId[__r]]]("upd:Card" + App_List0_Table.cols.__item_tag[__r]); }
+    {
+      const __h = createHost();
+      setHostProp(__h, "kind", "card");
+      setHostProp(__h, "tag", App_List0_Table.cols.__item_tag[__r]);
+      App_List0_Table.cols.c0_host0[__r] = __h;
+    }
+    cols.__state[__r] = 2;
+  }
+  {
+    const __id = __rootId;
+    const __r = __rootRow;
+    const __myGen = __rootGen;
+    const cols = App_Table.cols;
+    App_Table.cols.__res_c1_0[__r] = (() => { App_Table.cols.__static_props$log[__r]("init:Panel"); })();
+    App_Table.cols.__resAlive0[__r] |= 1;
+    { if (App_Table.cols.tick[__r] > 0) App_Table.cols.__static_props$log[__r]("upd:Panel"); }
+    {
+      const __h = createHost();
+      setHostProp(__h, "kind", "panel");
+      App_Table.cols.c1_host0[__r] = __h;
+      if (__rootHost === null) __rootHost = App_Table.cols.c1_host0[__r];
+    }
+  }
+  for (let __pr = 0; __pr < App_Table.count; __pr++) {
+    const __pid = App_Table.rowToId[__pr];
+    const __lst = App_Table.cols.__list_list2[__pr];
+    if (!__lst) continue;
+    for (const __item of __lst) {
+      const __id = App_List1_Table.alloc();
+      const __r = App_List1_Table.idToRow[__id];
+      App_List1_itemToEntity.set(__item.id, __id);
+      App_List1_Table.cols.__parentId[__r] = __pid;
+      App_List1_Table.cols.__listItemId[__r] = __item.id;
+      App_List1_Table.cols.__item_tag[__r] = ((__item.tag) | 0);
+      App_List1_Table.cols.__state[__r] = 1;
+    }
+  }
+  for (let __r = 0; __r < App_List1_Table.count; __r++) {
+    const __id = App_List1_Table.rowToId[__r];
+    const __myGen = App_List1_Table.gen[__id];
+    const cols = App_List1_Table.cols;
+    App_List1_Table.cols.__res_c2_0[__r] = (() => { App_Table.cols.__static_props$log[App_Table.idToRow[App_List1_Table.cols.__parentId[__r]]]("init:Card" + App_List1_Table.cols.__item_tag[__r]); })();
+    App_List1_Table.cols.__resAlive0[__r] |= 1;
+    { if (App_Table.cols.tick[App_Table.idToRow[App_List1_Table.cols.__parentId[__r]]] > 0) App_Table.cols.__static_props$log[App_Table.idToRow[App_List1_Table.cols.__parentId[__r]]]("upd:Card" + App_List1_Table.cols.__item_tag[__r]); }
+    {
+      const __h = createHost();
+      setHostProp(__h, "kind", "card");
+      setHostProp(__h, "tag", App_List1_Table.cols.__item_tag[__r]);
+      App_List1_Table.cols.c2_host0[__r] = __h;
+    }
+    cols.__state[__r] = 2;
+  }
+  {
+    const __id = __rootId;
+    const __r = __rootRow;
+    const __myGen = __rootGen;
+    const cols = App_Table.cols;
+  }
+  App_Table.cols.__state[__rootRow] = 2;
+  registerRootUnmount(() => App_unmount(__rootId));
+  return __rootHost;
+}
+
+export function App_unmount(id) {
+  if (App_Table.alive[id] === 0) return;
+  App_Table.cols.__state[App_Table.idToRow[id]] = 3;
+  App_hasLifecycle = true;
+  scheduleFlush();
+}
+
+export function App_dispose() {
+  __dispose_stage_0();
+  __dispose_mutations();
+  __dispose_op_0();
+  __dispose_op_1();
+  __dispose_op_2();
+  __dispose_op_3();
+  __dispose_op_4();
+  __dispose_sink_0();
+  __dispose_sink_1();
+  __dispose_sink_2();
+  __dispose_sink_3();
+  __dispose_finalizer_1();
+  __dispose_finalizer_2();
+  __dispose_finalizer_3();
+  __dispose_compact_0();
+  __dispose_compact_1();
+  __dispose_compact_2();
+  App_Table.reset();
+  App_hasLifecycle = false;
+  App_stagedColMask0 = 0;
+  App_deltaColMask0 = 0;
+  App_prevDeltaColMask0 = 0;
+  App_List0_Table.reset();
+  App_List0_hasLifecycle = false;
+  App_List0_itemToEntity.clear();
+  App_List0_pendingSwaps.length = 0;
+  App_List1_Table.reset();
+  App_List1_hasLifecycle = false;
+  App_List1_itemToEntity.clear();
+  App_List1_pendingSwaps.length = 0;
+}"
+`;
+
+exports[`Levia Vitest Snapshots: Compiled ESM Output & Cross-Module Whole-Program > snapshots cross-module compileProject (App.tsx -> ./Card.tsx + ./Panel.tsx) and executes Card1 -> Panel -> Card2 2`] = `
+[
+  "init:Card1",
+  "init:Panel",
+  "init:Card2",
+  "upd:Card1",
+  "upd:Panel",
+  "upd:Card2",
+  "clean:Card1",
+  "clean:Panel",
+  "clean:Card2",
+]
+`;

@@ -1,0 +1,1346 @@
+import type { AtomicType } from "levia";
+import { isAtomicExpression, parseTsxModule } from "./ast.js";
+import type {
+  AtomicDeclIR,
+  ChildComponentIR,
+  ChildPropIR,
+  ComponentIR,
+  EffectDeclIR,
+  ForLoopIR,
+  HookStepIR,
+  HostGuardIR,
+  HostNodeIR,
+  HostPropBindingIR,
+  IfBranchIR,
+  InitStepIR,
+  ListDeclIR,
+  ListFieldIR,
+  MemoDeclIR,
+  ParsedModule,
+  PropTypeInfo,
+  ResourceDeclIR,
+  TemplateOrderItemIR,
+} from "./ir.js";
+
+const VALID_ATOMIC_TYPES = new Set<string>([
+  "bool",
+  "i8",
+  "u8",
+  "i32",
+  "u32",
+  "f32",
+  "i64",
+  "u64",
+  "f64",
+  "string",
+]);
+
+function resolveAtomicTypeNode(node: any): AtomicType | undefined {
+  if (!node) return undefined;
+  if (node.type === "TSNumberKeyword") return "f64";
+  if (node.type === "TSBooleanKeyword") return "bool";
+  if (node.type === "TSStringKeyword") return "string";
+  if (node.type === "TSTypeReference" && node.typeName?.type === "Identifier") {
+    const name = node.typeName.name;
+    if (VALID_ATOMIC_TYPES.has(name)) return name as AtomicType;
+  }
+  return undefined;
+}
+
+const HOOK_NAMES = new Set([
+  "useSource",
+  "useMemo",
+  "useEffect",
+  "useList",
+  "useResource",
+]);
+
+const WALK_SKIP = new Set(["type", "start", "end", "loc", "range", "raw"]);
+
+function slice(source: string, node: any): string {
+  return source.slice(node.start, node.end).trim();
+}
+
+function isEventPropName(name: string): boolean {
+  return (
+    name.length > 2 && name.startsWith("on") && name[2] === name[2].toUpperCase()
+  );
+}
+
+function unwrapParens(node: any): any {
+  let cur = node;
+  while (cur?.type === "ParenthesizedExpression") {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function isJsxNode(node: any): boolean {
+  const cur = unwrapParens(node);
+  return cur?.type === "JSXElement" || cur?.type === "JSXFragment";
+}
+
+function containsJsxNode(node: any): boolean {
+  if (!node || typeof node !== "object") return false;
+  if (Array.isArray(node)) return node.some(containsJsxNode);
+  if (node.type === "JSXElement" || node.type === "JSXFragment") return true;
+  for (const [k, v] of Object.entries(node)) {
+    if (!WALK_SKIP.has(k) && containsJsxNode(v)) return true;
+  }
+  return false;
+}
+
+function cleanJsxText(raw: string): string {
+  if (!/[\r\n]/.test(raw)) return raw;
+  const lines = raw.split(/\r\n|\n|\r/);
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (i > 0) line = line.replace(/^[ \t]+/, "");
+    if (i < lines.length - 1) line = line.replace(/[ \t]+$/, "");
+    if (line.length > 0) kept.push(line);
+  }
+  return kept.join(" ");
+}
+
+function formatTextPartsExpr(
+  parts: Array<{ kind: "text"; value: string } | { kind: "expr"; code: string }>,
+): string {
+  if (parts.length === 1) {
+    const p = parts[0];
+    return p.kind === "text" ? JSON.stringify(p.value) : p.code;
+  }
+  return parts
+    .map((p) =>
+      p.kind === "text"
+        ? JSON.stringify(p.value)
+        : isAtomicExpression(p.code)
+          ? p.code
+          : `(${p.code})`,
+    )
+    .join(" + ");
+}
+
+function extractGenericAtomicType(
+  call: any,
+  source: string,
+  context: string,
+): AtomicType {
+  const params: any[] = call.typeArguments?.params ?? [];
+  if (params.length !== 1) {
+    throw new Error(
+      `[Levia] ${context} requires an explicit fixed-width scalar generic argument, e.g. ${context.replace("()", "<f32>()")}.`,
+    );
+  }
+  const param = params[0];
+  const resolved = resolveAtomicTypeNode(param);
+  if (!resolved) {
+    const got =
+      param?.type === "TSTypeReference" && param.typeName?.type === "Identifier"
+        ? param.typeName.name
+        : slice(source, param);
+    throw new Error(
+      `[Levia] Unsupported scalar type "${got}" in ${context}. Expected number, boolean, string, or one of: ${[...VALID_ATOMIC_TYPES].join(", ")}.`,
+    );
+  }
+  return resolved;
+}
+
+function resolveTypeMembers(
+  typeNode: any,
+  types: Map<string, any>,
+  seen = new Set<string>(),
+): any[] | null {
+  if (!typeNode) return null;
+  if (typeNode.type === "TSTypeLiteral") {
+    return typeNode.members ?? [];
+  }
+  if (typeNode.type === "TSIntersectionType") {
+    const all: any[] = [];
+    for (const t of typeNode.types ?? []) {
+      const m = resolveTypeMembers(t, types, seen);
+      if (m) all.push(...m);
+    }
+    return all;
+  }
+  if (
+    typeNode.type === "TSTypeReference" &&
+    typeNode.typeName?.type === "Identifier"
+  ) {
+    const name = typeNode.typeName.name;
+    if (seen.has(name)) return null;
+    seen.add(name);
+    const decl = types.get(name);
+    if (!decl) return null;
+    if (decl.type === "TSInterfaceDeclaration") {
+      return decl.body?.body ?? [];
+    }
+    if (decl.type === "TSTypeAliasDeclaration") {
+      return resolveTypeMembers(decl.typeAnnotation, types, seen);
+    }
+  }
+  return null;
+}
+
+function extractListItemFields(
+  call: any,
+  source: string,
+  types: Map<string, any>,
+): ListFieldIR[] {
+  const params: any[] = call.typeArguments?.params ?? [];
+  if (params.length !== 1) {
+    throw new Error(
+      `[Levia] useList<T>() requires an explicit struct type argument, e.g. useList<{ label: string }>().`,
+    );
+  }
+  const typeArg = params[0];
+  const members = resolveTypeMembers(typeArg, types);
+  if (!members) {
+    throw new Error(
+      `[Levia] useList<T>() requires a fixed-layout struct type, got "${slice(source, typeArg)}".`,
+    );
+  }
+
+  const fields: ListFieldIR[] = [];
+
+  for (const member of members) {
+    if (member.type !== "TSPropertySignature" || !member.typeAnnotation?.typeAnnotation) {
+      throw new Error(
+        `[Levia] useList<T>() struct members must be plain typed properties.`,
+      );
+    }
+    const fieldName =
+      member.key?.type === "Identifier" ? member.key.name : slice(source, member.key);
+    const fieldTypeNode = member.typeAnnotation.typeAnnotation;
+
+    if (fieldName === "id") {
+      throw new Error(
+        `[Levia] useList<T>() automatically provides "id: number"; omit "id" from the item type.`,
+      );
+    }
+
+    const resolvedFieldType = resolveAtomicTypeNode(fieldTypeNode);
+    if (!resolvedFieldType) {
+      throw new Error(
+        `[Levia] useList<T>() field "${fieldName}" must be a scalar type (number, boolean, string, or fixed-width atomic), got "${slice(source, fieldTypeNode)}".`,
+      );
+    }
+    fields.push({ name: fieldName, type: resolvedFieldType });
+  }
+
+  return fields;
+}
+
+function checkNoInitialItemIds(expr: any): void {
+  const unwrapped = unwrapParens(expr);
+  if (unwrapped?.type !== "ArrayExpression") return;
+  for (const el of unwrapped.elements ?? []) {
+    const item = unwrapParens(el);
+    if (item?.type !== "ObjectExpression") continue;
+    for (const prop of item.properties ?? []) {
+      if (
+        prop.type === "Property" &&
+        !prop.computed &&
+        prop.key?.type === "Identifier" &&
+        prop.key.name === "id"
+      ) {
+        throw new Error(
+          `[Levia] useList<T>() initial items must omit "id"; IDs are generated by the framework.`,
+        );
+      }
+    }
+  }
+}
+
+function extractDepsArray(
+  node: any,
+  source: string,
+  propsParam: string | undefined,
+  context: string,
+): string[] {
+  const unwrapped = unwrapParens(node);
+  if (unwrapped?.type !== "ArrayExpression") {
+    throw new Error(
+      `[Levia] ${context} requires a static dependency array literal as its 2nd argument, e.g. [a, b].`,
+    );
+  }
+
+  const seen = new Set<string>();
+  const deps: string[] = [];
+  for (const el of unwrapped.elements ?? []) {
+    const item = unwrapParens(el);
+    let depName: string | null = null;
+    if (item?.type === "Identifier") {
+      depName = item.name;
+    } else if (
+      item?.type === "MemberExpression" &&
+      !item.computed &&
+      item.object?.type === "Identifier" &&
+      item.property?.type === "Identifier"
+    ) {
+      if (item.property.name === "next") {
+        throw new Error(
+          `[Levia] "${slice(source, item)}" is a staged value and cannot be used as a dependency in ${context}.`,
+        );
+      }
+      if (propsParam && item.object.name === propsParam) {
+        depName = `${propsParam}.${item.property.name}`;
+      }
+    }
+    if (!depName) {
+      throw new Error(
+        `[Levia] ${context} dependency array must contain only reactive identifiers or atomic props, got "${item ? slice(source, item) : "empty"}".`,
+      );
+    }
+    if (!seen.has(depName)) {
+      seen.add(depName);
+      deps.push(depName);
+    }
+  }
+  if (deps.length === 0) {
+    throw new Error(
+      `[Levia] ${context} requires non-empty reactive dependencies. Move one-time work to the component body.`,
+    );
+  }
+  return deps;
+}
+
+function assertNoNestedHooks(
+  node: any,
+  scopeName: string,
+  allowedCall?: any,
+): void {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const item of node) assertNoNestedHooks(item, scopeName, allowedCall);
+    return;
+  }
+  if (
+    node !== allowedCall &&
+    node.type === "CallExpression" &&
+    node.callee?.type === "Identifier" &&
+    HOOK_NAMES.has(node.callee.name)
+  ) {
+    throw new Error(
+      `[Levia] Rules of Hooks violation: ${node.callee.name}() must be called at the top level of "${scopeName}".`,
+    );
+  }
+  for (const [k, v] of Object.entries(node)) {
+    if (!WALK_SKIP.has(k)) assertNoNestedHooks(v, scopeName, allowedCall);
+  }
+}
+
+function assertNoEarlyReturns(node: any): void {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const item of node) assertNoEarlyReturns(item);
+    return;
+  }
+  if (
+    node.type === "FunctionDeclaration" ||
+    node.type === "FunctionExpression" ||
+    node.type === "ArrowFunctionExpression"
+  ) {
+    return;
+  }
+  if (node.type === "ReturnStatement") {
+    throw new Error(
+      "[Levia] Component early return is forbidden. Only the final JSX return statement is allowed.",
+    );
+  }
+  for (const [k, v] of Object.entries(node)) {
+    if (!WALK_SKIP.has(k)) assertNoEarlyReturns(v);
+  }
+}
+
+function extractFunctionExpr(fnNode: any, source: string): string {
+  const unwrapped = unwrapParens(fnNode);
+  if (
+    unwrapped?.type !== "ArrowFunctionExpression" &&
+    unwrapped?.type !== "FunctionExpression"
+  ) {
+    throw new Error(
+      "[Levia] useMemo<T>() requires an arrow or function callback.",
+    );
+  }
+  const body = unwrapped.body;
+  if (body.type !== "BlockStatement") {
+    return slice(source, body);
+  }
+  if (
+    body.body.length === 1 &&
+    body.body[0].type === "ReturnStatement" &&
+    body.body[0].argument
+  ) {
+    return slice(source, body.body[0].argument);
+  }
+  return `(() => ${slice(source, body)})()`;
+}
+
+function extractCallbackBody(
+  fnNode: any,
+  source: string,
+  context: string,
+): string {
+  const unwrapped = unwrapParens(fnNode);
+  if (
+    unwrapped?.type !== "ArrowFunctionExpression" &&
+    unwrapped?.type !== "FunctionExpression"
+  ) {
+    throw new Error(
+      `[Levia] ${context} requires an arrow or function callback.`,
+    );
+  }
+  const body = unwrapped.body;
+  if (body.type === "BlockStatement") {
+    return source.slice(body.start + 1, body.end - 1).trim();
+  }
+  return `${slice(source, body)};`;
+}
+
+function extractResourceDecl(
+  callExpr: any,
+  source: string,
+  name?: string,
+): ResourceDeclIR {
+  const args: any[] = callExpr.arguments ?? [];
+  if (args.length !== 2) {
+    throw new Error(
+      "[Levia] useResource(create, dispose) requires 2 arguments: create and dispose callbacks.",
+    );
+  }
+
+  const createArg = unwrapParens(args[0]);
+  if (
+    createArg?.type !== "ArrowFunctionExpression" &&
+    createArg?.type !== "FunctionExpression"
+  ) {
+    throw new Error(
+      "[Levia] useResource() create argument must be an arrow or function callback.",
+    );
+  }
+  const createKind: "expr" | "body" =
+    createArg.body.type === "BlockStatement" ? "body" : "expr";
+  const createCode =
+    createKind === "body"
+      ? source.slice(createArg.body.start + 1, createArg.body.end - 1).trim()
+      : slice(source, createArg.body);
+
+  const disposeArg = unwrapParens(args[1]);
+  let disposeParam: string | undefined;
+  let disposeBody: string;
+  if (
+    disposeArg?.type === "ArrowFunctionExpression" ||
+    disposeArg?.type === "FunctionExpression"
+  ) {
+    const params: any[] = disposeArg.params ?? [];
+    if (params.length > 1) {
+      throw new Error(
+        "[Levia] useResource() dispose callback accepts at most 1 parameter.",
+      );
+    }
+    if (params.length === 1) {
+      if (params[0]?.type !== "Identifier") {
+        throw new Error(
+          "[Levia] useResource() dispose parameter must be a plain identifier.",
+        );
+      }
+      disposeParam = params[0].name;
+    }
+    disposeBody =
+      disposeArg.body.type === "BlockStatement"
+        ? source.slice(disposeArg.body.start + 1, disposeArg.body.end - 1).trim()
+        : `${slice(source, disposeArg.body)};`;
+  } else {
+    disposeParam = "__res";
+    disposeBody = `(${slice(source, disposeArg)})(__res);`;
+  }
+
+  return {
+    ...(name ? { name } : {}),
+    createKind,
+    createCode,
+    ...(disposeParam ? { disposeParam } : {}),
+    disposeBody,
+  };
+}
+
+function collectBindingNames(pattern: any): string[] {
+  if (!pattern) return [];
+  switch (pattern.type) {
+    case "Identifier":
+      return [pattern.name];
+    case "RestElement":
+      return collectBindingNames(pattern.argument);
+    case "AssignmentPattern":
+      return collectBindingNames(pattern.left);
+    case "ArrayPattern":
+      return (pattern.elements ?? []).flatMap(collectBindingNames);
+    case "ObjectPattern":
+      return (pattern.properties ?? []).flatMap((p: any) =>
+        collectBindingNames(p.value ?? p.argument),
+      );
+    default:
+      return [];
+  }
+}
+
+function inspectPropsType(
+  typeNode: any,
+  types: Map<string, any>,
+  source: string,
+): Record<string, PropTypeInfo> {
+  const info: Record<string, PropTypeInfo> = {};
+  if (!typeNode) return info;
+
+  function checkForSourceProp(node: any, visited = new Set<string>()): void {
+    if (!node) return;
+    if (node.type === "TSTypeReference" && node.typeName?.type === "Identifier") {
+      const name = node.typeName.name;
+      if (name === "Source" || name === "Atomic") {
+        throw new Error(
+          "[Levia] Source<T> props are forbidden. Use Reactive<T> for read-only reactive props.",
+        );
+      }
+      if (!visited.has(name)) {
+        visited.add(name);
+        const decl = types.get(name);
+        if (decl?.type === "TSTypeAliasDeclaration") {
+          checkForSourceProp(decl.typeAnnotation, visited);
+        } else if (decl?.type === "TSInterfaceDeclaration") {
+          for (const m of decl.body?.body ?? []) {
+            checkForSourceProp(m.typeAnnotation?.typeAnnotation, visited);
+          }
+        }
+      }
+    }
+    if (node.type === "TSTypeLiteral") {
+      for (const m of node.members ?? []) {
+        checkForSourceProp(m.typeAnnotation?.typeAnnotation, visited);
+      }
+    }
+    if (node.type === "TSIntersectionType" || node.type === "TSUnionType") {
+      for (const t of node.types ?? []) checkForSourceProp(t, visited);
+    }
+  }
+
+  checkForSourceProp(typeNode);
+
+  const members = resolveTypeMembers(typeNode, types);
+  if (!members) return info;
+
+  for (const m of members) {
+    if (m.type !== "TSPropertySignature" || m.key?.type !== "Identifier") continue;
+    const propName = m.key.name;
+    const propType = m.typeAnnotation?.typeAnnotation;
+    const typeName =
+      propType?.type === "TSTypeReference" &&
+      propType.typeName?.type === "Identifier"
+        ? propType.typeName.name
+        : undefined;
+    if (typeName === "Reactive") {
+      const typeArgs: any[] = propType.typeArguments?.params ?? [];
+      if (typeArgs.length !== 1) {
+        throw new Error(
+          `[Levia] Reactive<T> on prop "${propName}" requires 1 fixed-width scalar type argument, e.g. Reactive<i32>.`,
+        );
+      }
+      const arg = typeArgs[0];
+      const resolvedArg = resolveAtomicTypeNode(arg);
+      if (!resolvedArg) {
+        const got =
+          arg?.type === "TSTypeReference" && arg.typeName?.type === "Identifier"
+            ? arg.typeName.name
+            : slice(source, arg);
+        throw new Error(
+          `[Levia] Unsupported scalar type "${got}" in Reactive<T> for prop "${propName}". Expected number, boolean, string, or one of: ${[...VALID_ATOMIC_TYPES].join(", ")}.`,
+        );
+      }
+      info[propName] = {
+        name: propName,
+        kind: "reactive",
+        scalarType: resolvedArg,
+      };
+    } else {
+      info[propName] = { name: propName, kind: "plain" };
+    }
+  }
+
+  return info;
+}
+
+function validateEffectDeps(
+  scope: ComponentIR | ForLoopIR,
+  propsParam?: string,
+  propTypes?: Record<string, PropTypeInfo>,
+  inherited: string[] = [],
+): void {
+  const reactive = new Set(inherited);
+  if (propsParam && propTypes) {
+    for (const [k, info] of Object.entries(propTypes)) {
+      if (info.kind === "reactive") {
+        reactive.add(`${propsParam}.${k}`);
+      }
+    }
+  }
+  for (const step of scope.init ?? []) {
+    if (step.kind === "statement") {
+      for (const name of step.bindings) reactive.delete(name);
+      continue;
+    }
+    if (step.kind === "effect") {
+      const eff = scope.effects[step.index];
+      for (const dep of eff.deps) {
+        if (!reactive.has(dep)) {
+          throw new Error(
+            `[Levia] Unknown dependency "${dep}". Only previously declared reactive values (useSource, useMemo) or Reactive<T> props are allowed.`,
+          );
+        }
+      }
+    }
+    if (step.kind === "atomic") {
+      reactive.add(scope.atomics[step.index].name);
+    } else if (step.kind === "memo") {
+      reactive.add(scope.memos[step.index].name);
+    }
+  }
+  for (const loop of scope.loops ?? []) {
+    validateEffectDeps(
+      loop,
+      propsParam,
+      propTypes,
+      [...reactive].filter((n) => n !== loop.itemName && n !== loop.indexName),
+    );
+  }
+}
+
+function getJsxAttr(attrs: any[], attrName: string): any | undefined {
+  for (const prop of attrs) {
+    if (
+      prop.type === "JSXAttribute" &&
+      prop.name?.type === "JSXIdentifier" &&
+      prop.name.name === attrName
+    ) {
+      return prop;
+    }
+  }
+  return undefined;
+}
+
+function extractJsxPropValue(attr: any, source: string): string {
+  if (!attr.value) return "true";
+  if (attr.value.type === "Literal") {
+    return JSON.stringify(attr.value.value);
+  }
+  if (
+    attr.value.type === "JSXExpressionContainer" &&
+    attr.value.expression &&
+    attr.value.expression.type !== "JSXEmptyExpression"
+  ) {
+    return slice(source, attr.value.expression);
+  }
+  throw new Error(
+    `[Levia] Unsupported JSX attribute initializer for "${attr.name?.name}".`,
+  );
+}
+
+interface RenderCollector {
+  hosts: HostNodeIR[];
+  children: ChildComponentIR[];
+  branches: IfBranchIR[];
+  loops: ForLoopIR[];
+  templateOrder: TemplateOrderItemIR[];
+}
+
+function collectJsxNode(
+  node: any,
+  source: string,
+  scopeName: string,
+  out: RenderCollector,
+  guard?: HostGuardIR,
+  parentHostId?: string,
+): void {
+  const cur = unwrapParens(node);
+  if (!cur) return;
+
+  if (cur.type === "JSXText") {
+    const cleaned = cleanJsxText(cur.value);
+    if (cleaned.length > 0) {
+      const hostIdx = out.hosts.length;
+      out.hosts.push({
+        id: `host${hostIdx}`,
+        tag: "#text",
+        ...(parentHostId ? { parentHostId } : {}),
+        props: [{ propName: "textContent", expr: JSON.stringify(cleaned) }],
+        ...(guard ? { guard } : {}),
+      });
+      out.templateOrder.push({ kind: "host", index: hostIdx });
+    }
+    return;
+  }
+
+  if (cur.type === "JSXFragment") {
+    for (const child of cur.children ?? []) {
+      collectJsxNode(child, source, scopeName, out, guard, parentHostId);
+    }
+    return;
+  }
+
+  if (cur.type === "JSXExpressionContainer") {
+    if (!cur.expression || cur.expression.type === "JSXEmptyExpression") return;
+    const inner = unwrapParens(cur.expression);
+    if (isJsxNode(inner)) {
+      collectJsxNode(inner, source, scopeName, out, guard, parentHostId);
+      return;
+    }
+    if (containsJsxNode(inner)) {
+      throw new Error(
+        `[Levia] Dynamic JSX expression "{${slice(source, inner)}}" is forbidden in "${scopeName}". Use <If when={...}> for conditionals and <List of={...}> for lists.`,
+      );
+    }
+    const hostIdx = out.hosts.length;
+    out.hosts.push({
+      id: `host${hostIdx}`,
+      tag: "#text",
+      ...(parentHostId ? { parentHostId } : {}),
+      props: [{ propName: "textContent", expr: slice(source, inner) }],
+      ...(guard ? { guard } : {}),
+    });
+    out.templateOrder.push({ kind: "host", index: hostIdx });
+    return;
+  }
+
+  if (cur.type === "JSXElement") {
+    const opening = cur.openingElement;
+    const tagName = slice(source, opening.name);
+    const attrs: any[] = opening.attributes ?? [];
+    const jsxChildren: any[] = cur.children ?? [];
+
+    if (tagName === "If") {
+      const whenAttr = getJsxAttr(attrs, "when");
+      if (
+        !whenAttr ||
+        whenAttr.value?.type !== "JSXExpressionContainer" ||
+        !whenAttr.value.expression ||
+        whenAttr.value.expression.type === "JSXEmptyExpression"
+      ) {
+        throw new Error(
+          `[Levia] <If> requires a "when={...}" expression attribute in "${scopeName}".`,
+        );
+      }
+      const elseAttr = getJsxAttr(attrs, "else");
+      let elseNode: any;
+      if (elseAttr) {
+        if (
+          elseAttr.value?.type !== "JSXExpressionContainer" ||
+          !isJsxNode(elseAttr.value.expression)
+        ) {
+          throw new Error(
+            `[Levia] <If> "else" attribute must be a JSX element or fragment, e.g. else={<host />}.`,
+          );
+        }
+        elseNode = unwrapParens(elseAttr.value.expression);
+      }
+
+      const branchId = `__if${out.branches.length}`;
+      const branchIdx = out.branches.length;
+      out.branches.push({
+        id: branchId,
+        testExpr: slice(source, whenAttr.value.expression),
+        hasAlternate: Boolean(elseNode),
+        ...(guard ? { parentGuard: guard } : {}),
+      });
+      out.templateOrder.push({ kind: "if", index: branchIdx });
+
+      for (const child of jsxChildren) {
+        collectJsxNode(child, source, scopeName, out, { branchId, state: 1 }, parentHostId);
+      }
+      if (elseNode) {
+        collectJsxNode(elseNode, source, scopeName, out, { branchId, state: 2 }, parentHostId);
+      }
+      return;
+    }
+
+    if (tagName === "List") {
+      const ofAttr = getJsxAttr(attrs, "of");
+      if (
+        !ofAttr ||
+        ofAttr.value?.type !== "JSXExpressionContainer" ||
+        !ofAttr.value.expression ||
+        ofAttr.value.expression.type === "JSXEmptyExpression"
+      ) {
+        throw new Error(
+          `[Levia] <List> requires an "of={...}" attribute in "${scopeName}".`,
+        );
+      }
+
+      const nonEmptyChildren = jsxChildren.filter(
+        (c) => !(c.type === "JSXText" && c.value.trim().length === 0),
+      );
+      if (
+        nonEmptyChildren.length !== 1 ||
+        nonEmptyChildren[0].type !== "JSXExpressionContainer" ||
+        !nonEmptyChildren[0].expression
+      ) {
+        throw new Error(
+          `[Levia] <List> must have a single render function child, e.g. <List of={list}>{(item) => <Card ... />}</List>.`,
+        );
+      }
+      const fnExpr = unwrapParens(nonEmptyChildren[0].expression);
+      if (
+        fnExpr?.type !== "ArrowFunctionExpression" &&
+        fnExpr?.type !== "FunctionExpression"
+      ) {
+        throw new Error(
+          `[Levia] <List> child must be an inline arrow or function expression.`,
+        );
+      }
+      const fnParams: any[] = fnExpr.params ?? [];
+      if (fnParams.length < 1 || fnParams[0].type !== "Identifier") {
+        throw new Error(
+          `[Levia] <List> render function must accept an item identifier parameter.`,
+        );
+      }
+      const itemName: string = fnParams[0].name;
+      const indexName: string | undefined =
+        fnParams.length >= 2 && fnParams[1].type === "Identifier"
+          ? fnParams[1].name
+          : undefined;
+
+      let bodyJsx: any;
+      if (fnExpr.body?.type === "BlockStatement") {
+        const stmts: any[] = fnExpr.body.body ?? [];
+        if (
+          stmts.length !== 1 ||
+          stmts[0].type !== "ReturnStatement" ||
+          !isJsxNode(stmts[0].argument)
+        ) {
+          throw new Error(
+            `[Levia] <List> render function body must return JSX directly. Move item state into a child component.`,
+          );
+        }
+        bodyJsx = stmts[0].argument;
+      } else if (isJsxNode(fnExpr.body)) {
+        bodyJsx = fnExpr.body;
+      } else {
+        throw new Error(
+          `[Levia] <List> render function must return JSX directly.`,
+        );
+      }
+
+      const loopCollector: RenderCollector = {
+        hosts: [],
+        children: [],
+        branches: [],
+        loops: [],
+        templateOrder: [],
+      };
+      const loopId = `List${out.loops.length}`;
+      collectJsxNode(bodyJsx, source, `${scopeName}.${loopId}`, loopCollector);
+
+      const loopIdx = out.loops.length;
+      out.loops.push({
+        id: loopId,
+        itemName,
+        ...(indexName ? { indexName } : {}),
+        iterableExpr: slice(source, ofAttr.value.expression),
+        ...(guard ? { guard } : {}),
+        ...(parentHostId ? { parentHostId } : {}),
+        atomics: [],
+        memos: [],
+        effects: [],
+        hosts: loopCollector.hosts,
+        ...(loopCollector.children.length > 0
+          ? { children: loopCollector.children }
+          : {}),
+        ...(loopCollector.branches.length > 0
+          ? { branches: loopCollector.branches }
+          : {}),
+        ...(loopCollector.loops.length > 0 ? { loops: loopCollector.loops } : {}),
+        ...(loopCollector.templateOrder.length > 0
+          ? { templateOrder: loopCollector.templateOrder }
+          : {}),
+      });
+      out.templateOrder.push({ kind: "for", index: loopIdx });
+      return;
+    }
+
+    if (/^[a-z]/.test(tagName)) {
+      const props: HostPropBindingIR[] = [];
+      for (const attr of attrs) {
+        if (attr.type !== "JSXAttribute" || attr.name?.type !== "JSXIdentifier") {
+          throw new Error(
+            `[Levia] Spread attributes are not supported on <${tagName}> in "${scopeName}".`,
+          );
+        }
+        const propName = attr.name.name;
+        const expr = extractJsxPropValue(attr, source);
+        props.push({
+          propName,
+          expr,
+          ...(isEventPropName(propName) ? { isEvent: true } : {}),
+        });
+      }
+      // Fast path: if all non-empty children are pure text / scalar expressions (no elements/components),
+      // fold them directly into a single `textContent` prop with zero extra #text host nodes.
+      const textParts: Array<
+        { kind: "text"; value: string } | { kind: "expr"; code: string }
+      > = [];
+      let allTextOrScalar = true;
+      for (const child of jsxChildren) {
+        if (child.type === "JSXText") {
+          const cleaned = cleanJsxText(child.value);
+          if (cleaned.length > 0) {
+            textParts.push({ kind: "text", value: cleaned });
+          }
+          continue;
+        }
+        if (child.type === "JSXExpressionContainer") {
+          if (!child.expression || child.expression.type === "JSXEmptyExpression") {
+            continue;
+          }
+          const inner = unwrapParens(child.expression);
+          if (isJsxNode(inner)) {
+            allTextOrScalar = false;
+            break;
+          }
+          if (containsJsxNode(inner)) {
+            throw new Error(
+              `[Levia] Dynamic JSX expression "{${slice(source, inner)}}" is forbidden in "${scopeName}". Use <If when={...}> for conditionals and <List of={...}> for lists.`,
+            );
+          }
+          textParts.push({ kind: "expr", code: slice(source, inner) });
+          continue;
+        }
+        allTextOrScalar = false;
+        break;
+      }
+
+      if (allTextOrScalar && textParts.length > 0) {
+        if (props.some((p) => p.propName === "textContent")) {
+          throw new Error(
+            `[Levia] <${tagName}> cannot specify both "textContent" prop and text children in "${scopeName}".`,
+          );
+        }
+        props.push({
+          propName: "textContent",
+          expr: formatTextPartsExpr(textParts),
+        });
+      }
+
+      const hostIdx = out.hosts.length;
+      const hostId = `host${hostIdx}`;
+      out.hosts.push({
+        id: hostId,
+        ...(tagName !== "host" ? { tag: tagName } : {}),
+        ...(parentHostId ? { parentHostId } : {}),
+        props,
+        ...(guard ? { guard } : {}),
+      });
+      out.templateOrder.push({ kind: "host", index: hostIdx });
+
+      if (!(allTextOrScalar && textParts.length > 0)) {
+        for (const child of jsxChildren) {
+          collectJsxNode(child, source, scopeName, out, guard, hostId);
+        }
+      }
+      return;
+    }
+
+    if (/^[A-Z]/.test(tagName)) {
+      const props: ChildPropIR[] = [];
+      for (const attr of attrs) {
+        if (attr.type !== "JSXAttribute" || attr.name?.type !== "JSXIdentifier") {
+          throw new Error(
+            `[Levia] Spread attributes are not supported on <${tagName}> in "${scopeName}".`,
+          );
+        }
+        const propName = attr.name.name;
+        const expr = extractJsxPropValue(attr, source);
+        props.push({
+          propName,
+          expr,
+          ...(isEventPropName(propName) ? { isEvent: true } : {}),
+        });
+      }
+      const childIdx = out.children.length;
+      out.children.push({
+        id: `child${childIdx}`,
+        componentName: tagName,
+        props,
+        ...(guard ? { guard } : {}),
+        ...(parentHostId ? { parentHostId } : {}),
+      });
+      out.templateOrder.push({ kind: "child", index: childIdx });
+      return;
+    }
+
+    throw new Error(
+      `[Levia] Unsupported intrinsic JSX tag <${tagName}> in "${scopeName}". Use <host>, <If>, <List>, or a Levia component.`,
+    );
+  }
+}
+
+function parseComponentFunction(
+  source: string,
+  fnNode: any,
+  types: Map<string, any>,
+): ComponentIR | null {
+  if (!fnNode.id?.name || fnNode.body?.type !== "BlockStatement") return null;
+  const stmts: any[] = fnNode.body.body ?? [];
+  if (stmts.length === 0) return null;
+
+  const lastStmt = stmts[stmts.length - 1];
+  if (
+    lastStmt.type !== "ReturnStatement" ||
+    !lastStmt.argument ||
+    !isJsxNode(lastStmt.argument)
+  ) {
+    return null;
+  }
+
+  const componentName: string = fnNode.id.name;
+  let propsParam: string | undefined;
+  let propTypes: Record<string, PropTypeInfo> | undefined;
+
+  const params: any[] = fnNode.params ?? [];
+  if (params.length > 0) {
+    const p0 = params[0];
+    if (p0.type === "Identifier") {
+      propsParam = p0.name;
+      propTypes = inspectPropsType(p0.typeAnnotation?.typeAnnotation, types, source);
+    } else {
+      throw new Error(
+        `[Levia] Component "${componentName}" props parameter must be a simple identifier.`,
+      );
+    }
+  }
+
+  const atomics: AtomicDeclIR[] = [];
+  const memos: MemoDeclIR[] = [];
+  const effects: EffectDeclIR[] = [];
+  const lists: ListDeclIR[] = [];
+  const resources: ResourceDeclIR[] = [];
+  const pipeline: HookStepIR[] = [];
+  const init: InitStepIR[] = [];
+
+  const bodyStmts = stmts.slice(0, -1);
+
+  for (const stmt of bodyStmts) {
+    assertNoEarlyReturns(stmt);
+
+    if (stmt.type === "VariableDeclaration") {
+      for (const decl of stmt.declarations ?? []) {
+        const initExpr = decl.init;
+        if (
+          initExpr &&
+          initExpr.type === "CallExpression" &&
+          initExpr.callee?.type === "Identifier" &&
+          HOOK_NAMES.has(initExpr.callee.name)
+        ) {
+          const callee: string = initExpr.callee.name;
+          assertNoNestedHooks(initExpr, componentName, initExpr);
+
+          if (callee === "useSource") {
+            if (decl.id?.type !== "Identifier") {
+              throw new Error(
+                "[Levia] useSource<T>() must be assigned to a plain identifier, e.g. const x = useSource<f32>(0).",
+              );
+            }
+            if ((initExpr.arguments ?? []).length !== 1) {
+              throw new Error(
+                "[Levia] useSource<T>(initialValue) requires 1 argument.",
+              );
+            }
+            const type = extractGenericAtomicType(initExpr, source, "useSource()");
+            init.push({ kind: "atomic", index: atomics.length });
+            atomics.push({
+              name: decl.id.name,
+              type,
+              initExpr: slice(source, initExpr.arguments[0]),
+            });
+            continue;
+          }
+
+          if (callee === "useMemo") {
+            if (decl.id?.type !== "Identifier") {
+              throw new Error(
+                "[Levia] useMemo<T>() must be assigned to a plain identifier.",
+              );
+            }
+            if ((initExpr.arguments ?? []).length !== 1) {
+              throw new Error(
+                "[Levia] useMemo<T>(fn) takes only 1 argument; dependencies are collected automatically.",
+              );
+            }
+            const type = extractGenericAtomicType(initExpr, source, "useMemo()");
+            init.push({ kind: "memo", index: memos.length });
+            memos.push({
+              name: decl.id.name,
+              type,
+              expr: extractFunctionExpr(initExpr.arguments[0], source),
+              deps: [],
+            });
+            pipeline.push({ kind: "memo", index: memos.length - 1 });
+            continue;
+          }
+
+          if (callee === "useList") {
+            if (decl.id?.type !== "Identifier") {
+              throw new Error(
+                "[Levia] useList<T>() must be assigned to a plain identifier.",
+              );
+            }
+            if ((initExpr.arguments ?? []).length > 1) {
+              throw new Error(
+                "[Levia] useList<T>(initialItems?) accepts at most 1 argument.",
+              );
+            }
+            const fields = extractListItemFields(initExpr, source, types);
+            let initialItemsExpr: string | undefined;
+            if ((initExpr.arguments ?? []).length === 1) {
+              checkNoInitialItemIds(initExpr.arguments[0]);
+              initialItemsExpr = slice(source, initExpr.arguments[0]);
+            }
+            init.push({ kind: "list", index: lists.length });
+            lists.push({
+              name: decl.id.name,
+              fields,
+              ...(initialItemsExpr !== undefined ? { initialItemsExpr } : {}),
+            });
+            continue;
+          }
+
+          if (callee === "useResource") {
+            if (stmt.kind !== "const") {
+              throw new Error(
+                "[Levia] useResource() must be assigned to a const binding.",
+              );
+            }
+            if (decl.id?.type !== "Identifier") {
+              throw new Error(
+                "[Levia] useResource() must be assigned to a plain identifier, e.g. const res = useResource(create, dispose).",
+              );
+            }
+            init.push({ kind: "resource", index: resources.length });
+            resources.push(extractResourceDecl(initExpr, source, decl.id.name));
+            continue;
+          }
+
+          throw new Error(`[Levia] ${callee}() cannot be assigned to a variable.`);
+        }
+
+        assertNoNestedHooks(decl.init, componentName);
+        init.push({
+          kind: "statement",
+          code: `${stmt.kind} ${slice(source, decl)};`,
+          bindings: collectBindingNames(decl.id),
+          mutable: stmt.kind !== "const",
+        });
+      }
+      continue;
+    }
+
+    if (stmt.type === "ExpressionStatement") {
+      const expr = stmt.expression;
+      if (
+        expr?.type === "CallExpression" &&
+        expr.callee?.type === "Identifier" &&
+        HOOK_NAMES.has(expr.callee.name)
+      ) {
+        const callee: string = expr.callee.name;
+        assertNoNestedHooks(expr, componentName, expr);
+
+        if (callee === "useEffect") {
+          if ((expr.arguments ?? []).length !== 2) {
+            throw new Error(
+              "[Levia] useEffect(fn, deps) requires 2 arguments: callback and dependency array.",
+            );
+          }
+          const deps = extractDepsArray(
+            expr.arguments[1],
+            source,
+            propsParam,
+            "useEffect()",
+          );
+          init.push({ kind: "effect", index: effects.length });
+          effects.push({
+            body: extractCallbackBody(expr.arguments[0], source, "useEffect()"),
+            deps,
+          });
+          pipeline.push({ kind: "effect", index: effects.length - 1 });
+          continue;
+        }
+
+        if (callee === "useResource") {
+          init.push({ kind: "resource", index: resources.length });
+          resources.push(extractResourceDecl(expr, source));
+          continue;
+        }
+
+        throw new Error(
+          `[Levia] ${callee}() return value must be assigned to a variable.`,
+        );
+      }
+    }
+
+    assertNoNestedHooks(stmt, componentName);
+    const bindings: string[] = [];
+    if (
+      (stmt.type === "FunctionDeclaration" || stmt.type === "ClassDeclaration") &&
+      stmt.id?.name
+    ) {
+      bindings.push(stmt.id.name);
+    }
+    init.push({
+      kind: "statement",
+      code: slice(source, stmt),
+      bindings,
+    });
+  }
+
+  assertNoNestedHooks(lastStmt.argument, componentName);
+  const renderOut: RenderCollector = {
+    hosts: [],
+    children: [],
+    branches: [],
+    loops: [],
+    templateOrder: [],
+  };
+  collectJsxNode(lastStmt.argument, source, componentName, renderOut);
+
+  const ir: ComponentIR = {
+    name: componentName,
+    ...(propsParam ? { propsParam } : {}),
+    ...(propTypes && Object.keys(propTypes).length > 0 ? { propTypes } : {}),
+    atomics,
+    memos,
+    effects,
+    ...(lists.length > 0 ? { lists } : {}),
+    ...(resources.length > 0 ? { resources } : {}),
+    hosts: renderOut.hosts,
+    ...(renderOut.children.length > 0 ? { children: renderOut.children } : {}),
+    ...(renderOut.branches.length > 0 ? { branches: renderOut.branches } : {}),
+    ...(renderOut.loops.length > 0 ? { loops: renderOut.loops } : {}),
+    ...(renderOut.templateOrder.length > 0
+      ? { templateOrder: renderOut.templateOrder }
+      : {}),
+    pipeline,
+    init,
+  };
+
+  validateEffectDeps(ir, propsParam, propTypes);
+  return ir;
+}
+
+const COMPILE_TIME_RUNTIME_EXPORTS = new Set([
+  "useSource",
+  "useMemo",
+  "useEffect",
+  "useList",
+  "useResource",
+  "If",
+  "List",
+]);
+
+export function parseModule(source: string, filename: string): ParsedModule {
+  if (!filename) {
+    throw new Error("[Levia] filename must be a non-empty string.");
+  }
+
+  const program = parseTsxModule(source, filename);
+  const types = new Map<string, any>();
+
+  for (const stmt of program.body ?? []) {
+    const node =
+      stmt.type === "ExportNamedDeclaration" ||
+      stmt.type === "ExportDefaultDeclaration"
+        ? stmt.declaration
+        : stmt;
+    if (
+      node &&
+      (node.type === "TSInterfaceDeclaration" ||
+        node.type === "TSTypeAliasDeclaration") &&
+      node.id?.name
+    ) {
+      types.set(node.id.name, node);
+    }
+  }
+
+  const components: ComponentIR[] = [];
+  const moduleStatements: string[] = [];
+  const relativeImportStatements: Array<{
+    spec: string;
+    code: string;
+    sourceStart: number;
+    sourceEnd: number;
+  }> = [];
+  const extraRuntimeImports: string[] = [];
+
+  for (const stmt of program.body ?? []) {
+    const decl =
+      stmt.type === "ExportNamedDeclaration" ||
+      stmt.type === "ExportDefaultDeclaration"
+        ? stmt.declaration
+        : stmt;
+
+    if (decl?.type === "FunctionDeclaration") {
+      const ir = parseComponentFunction(source, decl, types);
+      if (ir) {
+        components.push(ir);
+        continue;
+      }
+    }
+
+    if (stmt.type === "ImportDeclaration") {
+      const spec = stmt.source?.value;
+      if (spec === "levia") {
+        for (const s of stmt.specifiers ?? []) {
+          if (
+            s.type === "ImportSpecifier" &&
+            s.importKind !== "type" &&
+            stmt.importKind !== "type" &&
+            s.imported?.type === "Identifier" &&
+            !COMPILE_TIME_RUNTIME_EXPORTS.has(s.imported.name)
+          ) {
+            extraRuntimeImports.push(s.imported.name);
+          }
+        }
+        continue;
+      }
+      if (typeof spec === "string" && spec.startsWith(".")) {
+        if (stmt.importKind === "type") continue;
+        relativeImportStatements.push({
+          spec,
+          code: slice(source, stmt),
+          sourceStart: stmt.source.start - stmt.start,
+          sourceEnd: stmt.source.end - stmt.start,
+        });
+        continue;
+      }
+    }
+
+    moduleStatements.push(slice(source, stmt));
+  }
+
+  return {
+    filename,
+    components,
+    moduleStatements,
+    relativeImports: relativeImportStatements.map((r) => r.spec),
+    relativeImportStatements,
+    extraRuntimeImports,
+  };
+}
+
+export function parseTsxToIR(
+  source: string,
+  filename = "component.tsx",
+): ComponentIR[] {
+  return parseModule(source, filename).components;
+}
+
+/** @deprecated Alias kept for transition; use parseTsxToIR */
+export const parseTsrxToIR = parseTsxToIR;
+
+export { compile, compileProject, compileProjectFromLoader } from "./project.js";

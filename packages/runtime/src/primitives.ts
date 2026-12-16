@@ -1,0 +1,168 @@
+// ============================================================================
+// Pure Fixed-Width Scalar Types (describe bit-width only, NOT reactivity)
+// ============================================================================
+
+export type bool = boolean;
+export type i8 = number;
+export type u8 = number;
+export type i32 = number;
+export type u32 = number;
+export type f32 = number;
+export type f64 = number;
+export type i64 = bigint;
+export type u64 = bigint;
+
+export type ScalarValue =
+  | bool
+  | i8
+  | u8
+  | i32
+  | u32
+  | f32
+  | f64
+  | i64
+  | u64
+  | string;
+
+// ============================================================================
+// Reactive Column References & Writable Sources
+// ============================================================================
+
+declare const __leviaReactive: unique symbol;
+
+/**
+ * 只读响应式列引用（类似指向某张 Archetype 表某列的编译期指针）：
+ * - 直接读取得到本轮已提交的当前值（可参与运算，无需 .value）
+ * - 可作为 useEffect 依赖，并由 useMemo 自动追踪
+ * - 只读，无 .next / .update
+ */
+export type Reactive<T extends ScalarValue> = T & {
+  readonly [__leviaReactive]: T;
+};
+
+/**
+ * 顶层可写数据源（useSource<T> 返回值）：
+ * - 是 Reactive<T> 的子类型（可直接传给期望 Reactive<T> 的子组件或 useEffect 依赖）
+ * - 通过 .next 暂存下一轮提交的值（受块级词法读写权限约束）
+ * - 通过 .update(fn) 对最新暂存值做增量更新（不授予 .next 读取权限）
+ */
+export type Source<T extends ScalarValue> = Reactive<T> & {
+  next: T;
+  update(fn: (prev: T) => T): void;
+};
+
+export type AnyReactive =
+  | Reactive<boolean>
+  | Reactive<number>
+  | Reactive<bigint>
+  | Reactive<string>;
+
+type Dependencies = readonly [AnyReactive, ...AnyReactive[]];
+
+// ============================================================================
+// Dynamic List Primitives (initial data is fixed-width, frozen on creation)
+// ============================================================================
+
+export type ListItemConstraint = {
+  readonly [key: string]: ScalarValue;
+} & { readonly id?: never };
+
+export type ListItemInput<T extends ListItemConstraint> = {
+  readonly [K in Exclude<keyof T, "id">]: T[K];
+} & { readonly id?: never };
+
+export type ReadonlyListItem<T extends ListItemConstraint> = {
+  readonly id: number;
+} & {
+  readonly [K in keyof T]: T[K];
+};
+
+export interface ListController<T extends ListItemConstraint>
+  extends Iterable<ReadonlyListItem<T>> {
+  readonly length: number;
+  at(index: number): ReadonlyListItem<T> | undefined;
+  add(value: ListItemInput<T>): number;
+  remove(id: number): void;
+  swap(idA: number, idB: number): void;
+  clear(): void;
+}
+
+/**
+ * 编译期原语：声明本地定宽数据源列。
+ */
+export function useSource<T extends ScalarValue>(
+  _initialValue: T,
+): Source<T> {
+  throw new Error(
+    "[Levia] useSource<T>() is a compile-time primitive and must be compiled by @levia/compiler.",
+  );
+}
+
+/**
+ * 编译期原语：声明纯派生值，编译器沿符号绑定和调用链静态收集依赖。
+ */
+export function useMemo<T extends ScalarValue>(_fn: () => T): Reactive<T> {
+  throw new Error(
+    "[Levia] useMemo<T>() is a compile-time primitive and must be compiled by @levia/compiler.",
+  );
+}
+
+/**
+ * 编译期原语：声明显式非空依赖驱动的副作用。
+ */
+export function useEffect(_fn: () => void, _deps: Dependencies): void {
+  throw new Error(
+    "[Levia] useEffect() is a compile-time primitive and must be compiled by @levia/compiler.",
+  );
+}
+
+/**
+ * 编译期原语：声明管理列表项增删与初始数据的定长结构体列表。
+ */
+export function useList<T extends ListItemConstraint>(
+  _initialItems?: readonly ListItemInput<T>[],
+): ListController<T> {
+  throw new Error(
+    "[Levia] useList<T>() is a compile-time primitive and must be compiled by @levia/compiler.",
+  );
+}
+
+/**
+ * 编译期原语：声明与组件生命周期绑定的外部资源。
+ * - `create()` 在挂载或 `<If>` 分支进入时同步执行一次，返回值 `T` 存入只读 `ref` 列（不经 Proxy 包装）。
+ * - `dispose(resource)` 在卸载或 `<If>` 分支退出时按声明逆序（LIFO）内联执行（零闭包分配，对响应式状态和列表只读）。
+ */
+export function useResource<T>(
+  _create: () => T,
+  _dispose: (resource: T) => void,
+): T {
+  throw new Error(
+    "[Levia] useResource() is a compile-time primitive and must be compiled by @levia/compiler.",
+  );
+}
+
+/**
+ * 编译期控制流组件：强制内联的条件分支，每个分支拥有独立代际。
+ */
+export function If(_props: {
+  when: unknown;
+  else?: unknown;
+  children?: unknown;
+}): any {
+  throw new Error(
+    "[Levia] <If> is a compile-time control-flow component and must be compiled by @levia/compiler.",
+  );
+}
+
+/**
+ * 编译期控制流组件：为动态列表建立独立子表与算子切分边界。
+ * 第二参数 `index` 为当前项在列表中的实时下标（随 add / remove / swap 自动同步）。
+ */
+export function List<T extends ListItemConstraint>(_props: {
+  of: ListController<T>;
+  children: (item: ReadonlyListItem<T>, index: number) => unknown;
+}): any {
+  throw new Error(
+    "[Levia] <List> is a compile-time component and must be compiled by @levia/compiler.",
+  );
+}

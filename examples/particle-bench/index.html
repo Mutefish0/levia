@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Levia vs React vs Solid — Canvas 2D Particle Benchmark</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 20px;
+        background: #0d1117;
+        color: #e6edf3;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      .bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        align-items: center;
+        margin-bottom: 14px;
+      }
+      .group {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      button {
+        background: #21262d;
+        color: #c9d1d9;
+        border: 1px solid #30363d;
+        border-radius: 6px;
+        padding: 6px 12px;
+        cursor: pointer;
+        font-family: inherit;
+        font-size: 13px;
+      }
+      button.active {
+        background: #238636;
+        border-color: #2ea043;
+        color: #fff;
+      }
+      .stats {
+        display: flex;
+        gap: 20px;
+        padding: 10px 14px;
+        background: #161b22;
+        border: 1px solid #30363d;
+        border-radius: 8px;
+        margin-bottom: 14px;
+        font-size: 13px;
+      }
+      .stat-val {
+        color: #58a6ff;
+        font-weight: 700;
+      }
+      #stage {
+        width: 800px;
+        height: 500px;
+        background: #010409;
+        border: 1px solid #30363d;
+        border-radius: 8px;
+        position: relative;
+        overflow: hidden;
+        contain: layout style size;
+      }
+      .particle {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #58a6ff;
+        position: absolute;
+        left: 0;
+        top: 0;
+        will-change: transform;
+        contain: layout style paint;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="bar">
+      <div class="group" id="fw-group">
+        <span>Framework:</span>
+        <button data-fw="levia" class="active">Levia</button>
+        <button data-fw="solid">Solid.js</button>
+        <button data-fw="react">React 19</button>
+      </div>
+      <div class="group" id="count-group">
+        <span>Particles:</span>
+        <button data-count="3000">3,000</button>
+        <button data-count="10000" class="active">10,000</button>
+        <button data-count="30000">30,000</button>
+        <button data-count="50000">50,000</button>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div>FPS: <span id="stat-fps" class="stat-val">--</span></div>
+      <div>JS Avg: <span id="stat-avg" class="stat-val">--</span> ms</div>
+      <div>JS P99: <span id="stat-p99" class="stat-val">--</span> ms</div>
+      <div>Mount: <span id="stat-mount" class="stat-val">--</span> ms</div>
+      <div>JS Heap: <span id="stat-heap" class="stat-val">--</span> MB</div>
+    </div>
+
+    <div id="stage"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

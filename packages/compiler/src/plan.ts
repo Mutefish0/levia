@@ -1,0 +1,379 @@
+import type { AtomicType } from "levia";
+import type {
+  ComponentIR,
+  HostGuardIR,
+  ListDeclIR,
+} from "./ir.js";
+
+// ============================================================================
+// Whole-Program Internal IR (shared across flatten -> optimize -> emit)
+// ============================================================================
+
+export interface ColumnRef {
+  tableIdx: number;
+  colName: string;
+  type: AtomicType;
+  kind: "atomic" | "memo";
+}
+
+export interface PropBinding {
+  kind: "reactive" | "listId" | "callback" | "plain" | "frozen";
+  /** For reactive prop: points directly to source column */
+  colRef?: ColumnRef;
+  /** Dynamic emitter for cross-table / nested-safe access */
+  emitAccess?: (
+    fromTableIdx: number,
+    rowVar: string,
+    idVar: string,
+    nested: boolean,
+    mode: "system" | "mount",
+  ) => string;
+  /** For callback / plain / listId fallback */
+  parentExpr: string;
+  parentMountExpr: string;
+  /** Whether callback mutates state or lists (for useResource dispose readonly check) */
+  mutatesState?: boolean;
+}
+
+export interface FlattenedBranch {
+  id: string;
+  tableIdx: number;
+  segmentIdx: number;
+  testSysExpr: string;
+  testMountExpr: string;
+  deps: ColumnRef[];
+  hasAlternate: boolean;
+  parentGuard?: HostGuardIR;
+}
+
+export interface DynamicHostPropMeta {
+  hostColName: string;
+  propName: string;
+  propIdx: number;
+  wordIdx: number;
+  dirtyColName: string;
+  bitMask: number;
+  committedColName: string;
+  committedColType: AtomicType | "ref";
+  isBoolCommitted: boolean;
+}
+
+export interface FlattenedHostProp {
+  propName: string;
+  isEvent: boolean;
+  sysCode: string;
+  mountCode: string;
+  deps: ColumnRef[];
+  dynamicMeta?: DynamicHostPropMeta;
+}
+
+export interface FlattenedHost {
+  colName: string;
+  tag?: string;
+  parentHostCol?: string;
+  tableIdx: number;
+  segmentIdx: number;
+  guard?: HostGuardIR;
+  props: FlattenedHostProp[];
+  /** Optional anchor host colName in same table for ordered DOM insertion */
+  nextSiblingHostCol?: string;
+}
+
+export interface FlattenedHookStep {
+  kind: "memo" | "effect";
+  guard?: HostGuardIR;
+  /** For memo */
+  colName?: string;
+  type?: AtomicType;
+  sysCode: string;
+  mountCode: string;
+  deps: ColumnRef[];
+  usesId: boolean;
+}
+
+export interface FlattenedResource {
+  /** Index within table.resources (used for __resAlive bitmask) */
+  resIdx: number;
+  colName: string;
+  guard?: HostGuardIR;
+  disposeParam?: string;
+  disposeCode: string;
+  disposeUsesId: boolean;
+}
+
+export interface TableSpec {
+  index: number;
+  name: string;
+  archVar: string;
+  isLoop: boolean;
+  parentTableIdx?: number;
+  listColName?: string;
+  listOwnerTableIdx?: number;
+  loopGuard?: HostGuardIR;
+  /** Parent table host colName that encloses this <List> (e.g. <tbody>) */
+  parentHostCol?: string;
+  /** Following static host colName in parent table for ordered DOM insertion */
+  anchorHostCol?: string;
+  itemFields?: Array<{ name: string; type: AtomicType }>;
+  hasListIndex?: boolean;
+  atomics: Map<
+    string,
+    {
+      colName: string;
+      type: AtomicType;
+      bitIdx: number;
+      wordIdx: number;
+      bitMask: number;
+    }
+  >;
+  memos: Map<string, { colName: string; type: AtomicType }>;
+  lists: Map<string, { colName: string; decl: ListDeclIR }>;
+  subscribed: Set<string>;
+  branches: FlattenedBranch[];
+  hosts: FlattenedHost[];
+  resources: FlattenedResource[];
+  staticCols: Set<string>;
+  /** Segment indices belonging to this table in execution order */
+  segmentIndices: number[];
+}
+
+export interface SystemSegment {
+  index: number;
+  tableIdx: number;
+  name: string;
+  /** Init lines run during mount / new-entity init */
+  initLines: string[];
+  /** Hook steps run during update (and branch init/update) */
+  hookSteps: FlattenedHookStep[];
+  /** Branch evaluations owned by this segment */
+  branchIds: string[];
+  /** Branch-guarded init blocks: branchId -> state -> init lines */
+  branchInitLines: Map<string, { then: string[]; else: string[] }>;
+  /** Hosts owned by this segment */
+  hosts: FlattenedHost[];
+  /** Resources owned by this segment */
+  resources: FlattenedResource[];
+}
+
+export interface FlattenedProgram {
+  rootComp: ComponentIR;
+  rootTable: TableSpec;
+  tables: TableSpec[];
+  segments: SystemSegment[];
+}
+
+export interface ColBitInfo {
+  colName: string;
+  type: AtomicType;
+  wordIdx: number;
+  bitMask: number;
+  isView: boolean;
+  subscribed: boolean;
+}
+
+export interface DepMaskEntry {
+  tableIdx: number;
+  wordIdx: number;
+  mask: number;
+}
+
+export interface SteadyStep {
+  kind: "memo" | "effect" | "sinkDirty";
+  guard?: HostGuardIR;
+  guardKey: string;
+  deps: ColumnRef[];
+  depsKey: string;
+  depMasks: Map<string, DepMaskEntry>;
+  writesSelfMemo: string | null;
+  readsSelfCols: Set<string>;
+  isPure: boolean;
+  usesId: boolean;
+  hookStep?: FlattenedHookStep;
+  sinkDirtyCol?: string;
+  sinkBitMask?: number;
+}
+
+export interface SteadyGroup {
+  guard?: HostGuardIR;
+  guardKey: string;
+  deps: ColumnRef[];
+  depsKey: string;
+  depMasks: Map<string, DepMaskEntry>;
+  steps: SteadyStep[];
+}
+
+export interface OptimizedProgram extends FlattenedProgram {
+  tableDirtyWords: Map<number, number>;
+  tableDirtyWordPropCount: Map<string, number>;
+  tableDirtyWordHostCount: Map<string, Set<string>>;
+  segHasDynamicHostProps: Map<number, boolean>;
+  tableHasGuardedHosts: Map<number, boolean>;
+  segHasGuardedResources: Map<number, boolean>;
+  tableColBits: Map<number, Map<string, ColBitInfo>>;
+  tableMaskWordCounts: Map<number, { totalWords: number; baseWords: number }>;
+  tableSubscribedMasks: Map<number, number[]>;
+}
+
+// ============================================================================
+// Pure Codegen & Dependency Helpers
+// ============================================================================
+
+export function coerceExpr(type: AtomicType, expr: string): string {
+  switch (type) {
+    case "bool":
+      return `((${expr}) ? 1 : 0)`;
+    case "i8":
+      return `(((${expr}) << 24) >> 24)`;
+    case "u8":
+      return `((${expr}) & 0xff)`;
+    case "i32":
+      return `((${expr}) | 0)`;
+    case "u32":
+      return `((${expr}) >>> 0)`;
+    case "f32":
+      return `Math.fround(${expr})`;
+    case "i64":
+      return `BigInt.asIntN(64, ${expr})`;
+    case "u64":
+      return `BigInt.asUintN(64, ${expr})`;
+    case "f64":
+      return `+(${expr})`;
+    case "string":
+      return `String(${expr})`;
+  }
+}
+
+export function formatColRead(access: string, type: AtomicType): string {
+  return type === "bool" ? `(${access} !== 0)` : access;
+}
+
+export function branchGenCol(branchId: string, state: 1 | 2): string {
+  return `gen_${branchId}_${state === 1 ? "then" : "else"}`;
+}
+
+/**
+ * Integer & bool TypedArray elements cannot hold NaN or -0,
+ * so native `!==` is strictly equivalent to `!Object.is(a, b)` and compiles to 1 CPU instruction.
+ */
+export function isExactInequalitySafe(type: AtomicType): boolean {
+  return type !== "f32" && type !== "f64";
+}
+
+export function makeAncestorIdExpr(
+  tables: readonly TableSpec[],
+  targetTableIdx: number,
+  fromTableIdx: number,
+  rowVar: string,
+  idVar: string,
+  nested: boolean,
+): string {
+  if (targetTableIdx === fromTableIdx) {
+    return nested
+      ? idVar
+      : `${tables[fromTableIdx].archVar}.rowToId[${rowVar}]`;
+  }
+  let curTableIdx = fromTableIdx;
+  let curRow = nested
+    ? `${tables[fromTableIdx].archVar}.idToRow[${idVar}]`
+    : rowVar;
+  let pidExpr = idVar;
+  while (curTableIdx !== targetTableIdx) {
+    const curTable = tables[curTableIdx];
+    const pIdx = curTable.parentTableIdx!;
+    pidExpr = `${curTable.archVar}.cols.__parentId[${curRow}]`;
+    curTableIdx = pIdx;
+    if (curTableIdx !== targetTableIdx) {
+      curRow = `${tables[curTableIdx].archVar}.idToRow[${pidExpr}]`;
+    }
+  }
+  return pidExpr;
+}
+
+export function makeRowAccessExpr(
+  tables: readonly TableSpec[],
+  targetTableIdx: number,
+  fromTableIdx: number,
+  colName: string,
+  rowVar: string,
+  idVar: string,
+  nested: boolean,
+): string {
+  const targetTable = tables[targetTableIdx];
+  if (targetTableIdx === fromTableIdx) {
+    if (nested) {
+      return `${targetTable.archVar}.cols.${colName}[${targetTable.archVar}.idToRow[${idVar}]]`;
+    }
+    return `${targetTable.archVar}.cols.${colName}[${rowVar}]`;
+  }
+  // Cross-table access: walk __parentId chain from fromTableIdx up to targetTableIdx
+  let curTableIdx = fromTableIdx;
+  let curRow = nested
+    ? `${tables[fromTableIdx].archVar}.idToRow[${idVar}]`
+    : rowVar;
+  while (curTableIdx !== targetTableIdx) {
+    const curTable = tables[curTableIdx];
+    const pIdx = curTable.parentTableIdx!;
+    const pTable = tables[pIdx];
+    const pidExpr = `${curTable.archVar}.cols.__parentId[${curRow}]`;
+    curRow = `${pTable.archVar}.idToRow[${pidExpr}]`;
+    curTableIdx = pIdx;
+  }
+  return `${targetTable.archVar}.cols.${colName}[${curRow}]`;
+}
+
+export function hoistLoopAccesses(
+  bodyLines: string[],
+  indent = "  ",
+): {
+  decls: string[];
+  body: string[];
+} {
+  const decls: string[] = [];
+  const map = new Map<string, string>();
+  let seq = 0;
+
+  function getVar(expr: string): string {
+    let v = map.get(expr);
+    if (!v) {
+      v = `__l${seq++}`;
+      map.set(expr, v);
+      decls.push(`${indent}const ${v} = ${expr};`);
+    }
+    return v;
+  }
+
+  const pattern = /\b[A-Za-z_$][\w$]*_Table\.(?:cols\.[A-Za-z_$][\w$]*|idToRow)\b/g;
+  const body = bodyLines.map((line) => line.replace(pattern, (m) => getVar(m)));
+  return { decls, body };
+}
+
+export function collectDepMasks(
+  deps: readonly ColumnRef[],
+  tableColBits: ReadonlyMap<number, ReadonlyMap<string, ColBitInfo>>,
+): Map<string, DepMaskEntry> {
+  const out = new Map<string, DepMaskEntry>();
+  for (const d of deps) {
+    const bit = tableColBits.get(d.tableIdx)?.get(d.colName);
+    if (!bit) continue;
+    const key = `${d.tableIdx}:${bit.wordIdx}`;
+    const existing = out.get(key);
+    if (existing) {
+      existing.mask |= bit.bitMask;
+    } else {
+      out.set(key, { tableIdx: d.tableIdx, wordIdx: bit.wordIdx, mask: bit.bitMask });
+    }
+  }
+  return out;
+}
+
+export function sameMaskMap(
+  a: ReadonlyMap<string, DepMaskEntry>,
+  b: ReadonlyMap<string, DepMaskEntry>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const [k, av] of a) {
+    const bv = b.get(k);
+    if (!bv || bv.mask !== av.mask) return false;
+  }
+  return true;
+}

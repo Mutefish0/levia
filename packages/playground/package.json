@@ -1,0 +1,13 @@
+{
+  "name": "@levia/playground",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "levia": "workspace:*",
+    "@levia/compiler": "workspace:*"
+  },
+  "scripts": {
+    "dev": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit"
+  }
+}

@@ -1,0 +1,267 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { HmrContext, ModuleNode, Plugin } from "vite";
+import {
+  compileProjectFromLoader,
+  parseModule,
+  type CompilerBackend,
+  type ParsedModule,
+} from "@levia/compiler";
+
+export type FilterPattern = RegExp | string | readonly (RegExp | string)[];
+
+export interface LeviaPluginOptions {
+  /**
+   * Files to include for Levia compilation.
+   * Defaults to all `.tsx` files outside `node_modules`.
+   */
+  include?: FilterPattern;
+  /**
+   * Files to exclude from Levia compilation.
+   * Always excludes `node_modules` by default.
+   */
+  exclude?: FilterPattern;
+  /**
+   * Optional pluggable renderer codegen backend (e.g. `dom()` from `@levia/dom/compiler`).
+   * When omitted, falls back to the generic `HostAdapter` backend.
+   */
+  backend?: CompilerBackend;
+}
+
+function normalizePath(p: string): string {
+  return p.replace(/\\/g, "/");
+}
+
+function globToRegExp(glob: string): RegExp {
+  const normalized = normalizePath(glob);
+  let re = "";
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i];
+    if (ch === "*") {
+      if (normalized[i + 1] === "*") {
+        if (normalized[i + 2] === "/") {
+          re += "(?:.*/)?";
+          i += 2;
+        } else {
+          re += ".*";
+          i += 1;
+        }
+      } else {
+        re += "[^/]*";
+      }
+    } else if (ch === "?") {
+      re += "[^/]";
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      re += `\\${ch}`;
+    } else {
+      re += ch;
+    }
+  }
+  return new RegExp(`^${re}$`);
+}
+
+function toMatchers(pattern?: FilterPattern): RegExp[] {
+  if (!pattern) return [];
+  const list = Array.isArray(pattern) ? pattern : [pattern];
+  return list.map((item) =>
+    item instanceof RegExp ? item : globToRegExp(item),
+  );
+}
+
+function createFilter(
+  include?: FilterPattern,
+  exclude?: FilterPattern,
+): (filepath: string) => boolean {
+  const includeMatchers = toMatchers(include);
+  const excludeMatchers = toMatchers(exclude);
+
+  return (filepath: string): boolean => {
+    const norm = normalizePath(filepath);
+    if (norm.includes("/node_modules/")) return false;
+    if (excludeMatchers.some((re) => re.test(norm))) return false;
+    if (includeMatchers.length > 0) {
+      return includeMatchers.some((re) => re.test(norm));
+    }
+    return norm.endsWith(".tsx");
+  };
+}
+
+function isFile(p: string): boolean {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function resolveLeviaImport(
+  fromFile: string,
+  specifier: string,
+): string | null {
+  if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) {
+    return null;
+  }
+
+  const base = path.isAbsolute(specifier)
+    ? specifier
+    : path.resolve(path.dirname(fromFile), specifier);
+
+  const candidates = [
+    base,
+    `${base}.tsx`,
+    `${base}.ts`,
+    path.join(base, "index.tsx"),
+    path.join(base, "index.ts"),
+  ];
+
+  // Support TypeScript NodeNext/Bundler `.js` / `.jsx` import specifiers pointing to `.ts` / `.tsx`.
+  if (base.endsWith(".js") || base.endsWith(".jsx")) {
+    const stem = base.replace(/\.jsx?$/, "");
+    candidates.push(`${stem}.tsx`, `${stem}.ts`);
+  }
+
+  for (const candidate of candidates) {
+    if (isFile(candidate)) {
+      return normalizePath(candidate);
+    }
+  }
+
+  return null;
+}
+
+export function levia(options: LeviaPluginOptions = {}): Plugin {
+  const shouldTransform = createFilter(options.include, options.exclude);
+  const moduleCache = new Map<string, ParsedModule>();
+  const entryToDeps = new Map<string, Set<string>>();
+  const depToEntries = new Map<string, Set<string>>();
+  let viteMode: "serve" | "build" = "serve";
+
+  function updateDependencyGraph(entryFile: string, deps: readonly string[]) {
+    const prevDeps = entryToDeps.get(entryFile);
+    if (prevDeps) {
+      for (const oldDep of prevDeps) {
+        const entries = depToEntries.get(oldDep);
+        if (entries) {
+          entries.delete(entryFile);
+          if (entries.size === 0) depToEntries.delete(oldDep);
+        }
+      }
+    }
+
+    const nextDeps = new Set(deps.map(normalizePath));
+    entryToDeps.set(entryFile, nextDeps);
+    for (const dep of nextDeps) {
+      let entries = depToEntries.get(dep);
+      if (!entries) {
+        entries = new Set();
+        depToEntries.set(dep, entries);
+      }
+      entries.add(entryFile);
+    }
+  }
+
+  return {
+    name: "vite-plugin-levia",
+    enforce: "pre",
+
+    configResolved(config) {
+      viteMode = config.command;
+    },
+
+    buildStart() {
+      moduleCache.clear();
+      entryToDeps.clear();
+      depToEntries.clear();
+      options.backend?.onBuildStart?.({ mode: viteMode });
+    },
+
+    transformIndexHtml: {
+      order: "post",
+      handler(html) {
+        if (options.backend?.transformDocument) {
+          return options.backend.transformDocument(html);
+        }
+        return html;
+      },
+    },
+
+    transform(code, id) {
+      if (id.startsWith("\0")) return null;
+      const [rawPath] = id.split("?", 1);
+      if (!rawPath) return null;
+
+      const filepath = normalizePath(rawPath);
+      if (!shouldTransform(filepath)) return null;
+
+      // Always parse the incoming `code` for the active entry so edits are reflected immediately.
+      const parsedEntry = parseModule(code, filepath);
+      moduleCache.set(filepath, parsedEntry);
+
+      // Cleanly pass through `.tsx` files that declare no Levia components
+      // (allows coexisting with React/Solid/plain TSX plugins).
+      if (parsedEntry.components.length === 0) {
+        return null;
+      }
+
+      const result = compileProjectFromLoader(filepath, {
+        backend: options.backend,
+        moduleCache,
+        inlineNonComponentFiles: false,
+        readFile(targetPath) {
+          const normTarget = normalizePath(targetPath);
+          if (normTarget === filepath) return code;
+          return fs.readFileSync(targetPath, "utf8");
+        },
+        resolveImport(fromFile, specifier) {
+          return resolveLeviaImport(fromFile, specifier);
+        },
+      });
+
+      const deps = result.dependencies ?? [filepath];
+      updateDependencyGraph(filepath, deps);
+
+      for (const dep of deps) {
+        const normDep = normalizePath(dep);
+        if (normDep !== filepath) {
+          this.addWatchFile(dep);
+        }
+      }
+
+      return {
+        code: result.code,
+        map: null,
+      };
+    },
+
+    handleHotUpdate(ctx: HmrContext) {
+      const changedFile = normalizePath(ctx.file);
+      moduleCache.delete(changedFile);
+
+      const affectedEntries = depToEntries.get(changedFile);
+      if (!affectedEntries || affectedEntries.size === 0) {
+        return;
+      }
+
+      const affectedModules = new Set<ModuleNode>(ctx.modules);
+      let addedEntryModule = false;
+
+      for (const entryFile of affectedEntries) {
+        if (entryFile === changedFile) continue;
+        const entryMods = ctx.server.moduleGraph.getModulesByFile(entryFile);
+        if (!entryMods) continue;
+        for (const mod of entryMods) {
+          ctx.server.moduleGraph.invalidateModule(mod);
+          affectedModules.add(mod);
+          addedEntryModule = true;
+        }
+      }
+
+      if (addedEntryModule) {
+        return Array.from(affectedModules);
+      }
+      return;
+    },
+  };
+}
+
+export default levia;

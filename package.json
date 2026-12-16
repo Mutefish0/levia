@@ -1,0 +1,21 @@
+{
+  "name": "levia-monorepo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm --filter \"./packages/*\" --if-present build",
+    "clean": "pnpm --filter \"./packages/*\" --if-present clean",
+    "play": "pnpm --filter @levia/playground dev",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "@tsrx/prettier-plugin": "^0.7.28",
+    "@types/node": "^26.6.12",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

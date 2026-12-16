@@ -1,0 +1,18 @@
+{
+  "name": "@levia/counter",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "levia": "workspace:*",
+    "@levia/dom": "workspace:*"
+  },
+  "devDependencies": {
+    "@levia/vite-plugin": "workspace:*",
+    "vite": "^6.0.0"
+  }
+}

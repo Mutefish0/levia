@@ -1,0 +1,72 @@
+{
+  "name": "@levia/dom",
+  "version": "0.1.0",
+  "description": "Zero-overhead DOM compiler backend, runtime helpers, and JSX types for Levia.",
+  "license": "MIT",
+  "homepage": "https://github.com/Mutefish0/levia#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mutefish0/levia.git",
+    "directory": "packages/dom"
+  },
+  "bugs": {
+    "url": "https://github.com/Mutefish0/levia/issues"
+  },
+  "keywords": [
+    "levia",
+    "dom",
+    "jsx",
+    "renderer"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./jsx-runtime": {
+      "types": "./dist/jsx-runtime.d.ts",
+      "default": "./dist/jsx-runtime.js"
+    },
+    "./jsx-dev-runtime": {
+      "types": "./dist/jsx-runtime.d.ts",
+      "default": "./dist/jsx-runtime.js"
+    },
+    "./compiler": {
+      "types": "./dist/compiler.d.ts",
+      "default": "./dist/compiler.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "pnpm run build"
+  },
+  "peerDependencies": {
+    "@levia/compiler": "workspace:^",
+    "levia": "workspace:^"
+  },
+  "peerDependenciesMeta": {
+    "@levia/compiler": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@levia/compiler": "workspace:*",
+    "levia": "workspace:*",
+    "typescript": "^5.7.0"
+  }
+}
