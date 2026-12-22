@@ -16,7 +16,7 @@ export function compileProgram(
   entryName?: string,
   options?: CompileProgramOptions,
 ): CompileResult {
-  const flattened = flattenProgram(components, entryName);
+  const flattened = flattenProgram(components, entryName, options?.contexts);
   const optimized = optimizeProgram(flattened);
   const result = emitProgram(optimized, options);
   return {

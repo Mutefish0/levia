@@ -9,6 +9,8 @@ import {
 import type {
   AtomicDeclIR,
   ComponentIR,
+  ContextDeclIR,
+  ContextProviderIR,
   EffectDeclIR,
   ForLoopIR,
   HostGuardIR,
@@ -85,6 +87,7 @@ function checkNoTopLevelListCalls(
 export function flattenProgram(
   components: ComponentIR[],
   entryName?: string,
+  contextDecls: readonly ContextDeclIR[] = [],
 ): FlattenedProgram {
   if (components.length === 0) {
     throw new Error("[Levia] No components provided to compileProgram.");
@@ -92,6 +95,9 @@ export function flattenProgram(
 
   const compMap = new Map<string, ComponentIR>();
   for (const c of components) compMap.set(c.name, c);
+
+  const contextDeclMap = new Map<string, ContextDeclIR>();
+  for (const ctx of contextDecls) contextDeclMap.set(ctx.name, ctx);
 
   // Entry component: explicit name, or last exported/declared component that isn't only a child
   const childNames = new Set<string>();
@@ -171,7 +177,12 @@ export function flattenProgram(
     table: TableSpec;
     prefix: string;
     propsParam?: string;
+    propsDestructured?: Record<string, string>;
     propBindings: Map<string, PropBinding>;
+    /** useContext whole-object bindings: varName -> (fieldName -> PropBinding) */
+    contextVars?: Map<string, Map<string, PropBinding>>;
+    /** useContext 1-level destructured bindings: localName -> PropBinding */
+    destructuredContexts?: Map<string, PropBinding>;
     /** Local reactive name -> ColumnRef (atomic or memo on this table) */
     localReactive: Map<string, ColumnRef>;
     /** Local list name -> colName & owner table */
@@ -278,6 +289,9 @@ export function flattenProgram(
       ...scope.localResources.keys(),
       ...scope.localStatics.keys(),
       ...(scope.propsParam ? [scope.propsParam] : []),
+      ...Object.keys(scope.propsDestructured ?? {}),
+      ...(scope.contextVars ? scope.contextVars.keys() : []),
+      ...(scope.destructuredContexts ? scope.destructuredContexts.keys() : []),
       ...(scope.loopItem ? [scope.loopItem.itemName] : []),
       ...(scope.loopItem?.indexName ? [scope.loopItem.indexName] : []),
     ]);
@@ -286,6 +300,9 @@ export function flattenProgram(
     }
     const readonlyVars = new Set<string>([
       ...scope.localResources.keys(),
+      ...Object.keys(scope.propsDestructured ?? {}),
+      ...(scope.contextVars ? scope.contextVars.keys() : []),
+      ...(scope.destructuredContexts ? scope.destructuredContexts.keys() : []),
     ]);
     for (const [k, ref] of scope.localReactive) {
       if (ref.kind !== "atomic") readonlyVars.add(k);
@@ -298,6 +315,72 @@ export function flattenProgram(
     function recordDep(ref: ColumnRef): void {
       const key = `${ref.tableIdx}:${ref.colName}`;
       if (!depsMap.has(key)) depsMap.set(key, ref);
+    }
+
+    function emitPropBindingAccess(
+      binding: PropBinding,
+      nested: boolean,
+    ): string {
+      if (binding.kind === "reactive" && binding.colRef) {
+        recordDep(binding.colRef);
+        if (nested) usesId = true;
+        const acc = makeRowAccessExpr(
+          binding.colRef.tableIdx,
+          scope.table.index,
+          binding.colRef.colName,
+          opts.rowVar,
+          opts.idVar,
+          nested,
+        );
+        return formatColRead(acc, binding.colRef.type);
+      }
+      if (binding.emitAccess) {
+        if (nested) usesId = true;
+        return binding.emitAccess(
+          scope.table.index,
+          opts.rowVar,
+          opts.idVar,
+          nested,
+          opts.mode,
+        );
+      }
+      return opts.mode === "mount"
+        ? binding.parentMountExpr
+        : binding.parentExpr;
+    }
+
+    function emitRootStaticPropAccess(
+      propKey: string,
+      nested: boolean,
+    ): string {
+      const rootT = tables[0];
+      if (scope.prefix === "" && scope.table.index === 0) {
+        if (opts.mode === "mount" && !nested) {
+          return `${scope.propsParam}.${propKey}`;
+        }
+        const colName = `__static_${scope.propsParam}$${propKey}`;
+        rootT.staticCols.add(colName);
+        if (nested) usesId = true;
+        return makeRowAccessExpr(
+          0,
+          scope.table.index,
+          colName,
+          opts.rowVar,
+          opts.idVar,
+          nested,
+        );
+      }
+      const colName = `__static_${scope.propsParam}$${propKey}`;
+      rootT.staticCols.add(colName);
+      if (nested) usesId = true;
+      return makeRowAccessExpr(
+        0,
+        scope.table.index,
+        colName,
+        opts.rowVar,
+        opts.idVar,
+        nested,
+      );
     }
 
     function emitRead(name: string, nested: boolean): string {
@@ -373,7 +456,19 @@ export function flattenProgram(
       }
       if (name === scope.propsParam) {
         // Fallback when entire props object is referenced
-        return "props";
+        return scope.propsParam;
+      }
+      const ctxBinding = scope.destructuredContexts?.get(name);
+      if (ctxBinding) {
+        return emitPropBindingAccess(ctxBinding, nested);
+      }
+      const destructuredPropKey = scope.propsDestructured?.[name];
+      if (destructuredPropKey !== undefined) {
+        const binding = scope.propBindings.get(destructuredPropKey);
+        if (binding) return emitPropBindingAccess(binding, nested);
+        if (scope.propsParam) {
+          return emitRootStaticPropAccess(destructuredPropKey, nested);
+        }
       }
       return name;
     }
@@ -563,68 +658,25 @@ export function flattenProgram(
           return undefined;
         }
 
+        // Context whole-object access: theme.color
+        const ctxMap = scope.contextVars?.get(objName);
+        if (ctxMap) {
+          const binding = ctxMap.get(propKey);
+          if (!binding) {
+            throw new Error(
+              `[Levia] Unknown context property "${objName}.${propKey}".`,
+            );
+          }
+          return emitPropBindingAccess(binding, nested);
+        }
+
         // Props access: props.foo
         if (scope.propsParam && objName === scope.propsParam) {
           const binding = scope.propBindings.get(propKey);
           if (binding) {
-            if (binding.kind === "reactive" && binding.colRef) {
-              recordDep(binding.colRef);
-              if (nested) usesId = true;
-              const acc = makeRowAccessExpr(
-                binding.colRef.tableIdx,
-                scope.table.index,
-                binding.colRef.colName,
-                opts.rowVar,
-                opts.idVar,
-                nested,
-              );
-              return formatColRead(acc, binding.colRef.type);
-            }
-            if (binding.emitAccess) {
-              if (nested) usesId = true;
-              return binding.emitAccess(
-                scope.table.index,
-                opts.rowVar,
-                opts.idVar,
-                nested,
-                opts.mode,
-              );
-            }
-            return opts.mode === "mount"
-              ? binding.parentMountExpr
-              : binding.parentExpr;
+            return emitPropBindingAccess(binding, nested);
           }
-          // Root component runtime props: store in root table's __static_props$key
-          const rootT = tables[0];
-          if (scope.prefix === "" && scope.table.index === 0) {
-            if (opts.mode === "mount" && !nested) {
-              return `${scope.propsParam}.${propKey}`;
-            }
-            const colName = `__static_${scope.propsParam}$${propKey}`;
-            rootT.staticCols.add(colName);
-            if (nested) usesId = true;
-            return makeRowAccessExpr(
-              0,
-              scope.table.index,
-              colName,
-              opts.rowVar,
-              opts.idVar,
-              nested,
-            );
-          }
-          if (scope.table.index > 0) {
-            const colName = `__static_${scope.propsParam}$${propKey}`;
-            rootT.staticCols.add(colName);
-            if (nested) usesId = true;
-            return makeRowAccessExpr(
-              0,
-              scope.table.index,
-              colName,
-              opts.rowVar,
-              opts.idVar,
-              nested,
-            );
-          }
+          return emitRootStaticPropAccess(propKey, nested);
         }
         return undefined;
       },
@@ -708,6 +760,44 @@ export function flattenProgram(
             );
           }
           return gp;
+        }
+      }
+      // Case 3: forwarded destructured Reactive<T> prop (foo)
+      const destPropKey = parentScope.propsDestructured?.[trimmed];
+      if (destPropKey !== undefined) {
+        const gp = parentScope.propBindings.get(destPropKey);
+        if (gp && gp.kind === "reactive" && gp.colRef) {
+          if (expectedScalarType && gp.colRef.type !== expectedScalarType) {
+            throw new Error(
+              `[Levia] Reactive prop "${propName}" on <${childCompName}> expects Reactive<${expectedScalarType}>, but received Reactive<${gp.colRef.type}>.`,
+            );
+          }
+          return gp;
+        }
+      }
+      // Case 4: forwarded destructured Context Reactive<T> field (color)
+      const destCtx = parentScope.destructuredContexts?.get(trimmed);
+      if (destCtx && destCtx.kind === "reactive" && destCtx.colRef) {
+        if (expectedScalarType && destCtx.colRef.type !== expectedScalarType) {
+          throw new Error(
+            `[Levia] Reactive prop "${propName}" on <${childCompName}> expects Reactive<${expectedScalarType}>, but received Reactive<${destCtx.colRef.type}>.`,
+          );
+        }
+        return destCtx;
+      }
+      // Case 5: forwarded whole-object Context Reactive<T> field (theme.color)
+      const dotIdx = trimmed.indexOf(".");
+      if (dotIdx > 0 && parentScope.contextVars) {
+        const objName = trimmed.slice(0, dotIdx);
+        const fieldName = trimmed.slice(dotIdx + 1);
+        const ctxBinding = parentScope.contextVars.get(objName)?.get(fieldName);
+        if (ctxBinding && ctxBinding.kind === "reactive" && ctxBinding.colRef) {
+          if (expectedScalarType && ctxBinding.colRef.type !== expectedScalarType) {
+            throw new Error(
+              `[Levia] Reactive prop "${propName}" on <${childCompName}> expects Reactive<${expectedScalarType}>, but received Reactive<${ctxBinding.colRef.type}>.`,
+            );
+          }
+          return ctxBinding;
         }
       }
       throw new Error(
@@ -808,7 +898,7 @@ export function flattenProgram(
       };
     }
 
-    // Special case: forwarding non-reactive parent props.foo to a child component
+    // Special case: forwarding non-reactive parent props.foo (or destructured prop / context field) to a child component
     if (
       parentScope.propsParam &&
       trimmed.startsWith(`${parentScope.propsParam}.`)
@@ -830,6 +920,34 @@ export function flattenProgram(
           };
         }
       }
+    }
+    const plainDestPropKey = parentScope.propsDestructured?.[trimmed];
+    if (plainDestPropKey !== undefined) {
+      const gp = parentScope.propBindings.get(plainDestPropKey);
+      if (gp && gp.kind !== "reactive") return gp;
+      if (!gp && parentScope.propsParam) {
+        const colName = `__static_${parentScope.propsParam}$${plainDestPropKey}`;
+        tables[0].staticCols.add(colName);
+        return {
+          kind: isEvent ? "callback" : "plain",
+          parentExpr: `${tables[0].archVar}.cols.${colName}[__r]`,
+          parentMountExpr: `${tables[0].archVar}.cols.${colName}[__r]`,
+          emitAccess: (fromIdx, rowVar, idVar, nested) =>
+            makeRowAccessExpr(0, fromIdx, colName, rowVar, idVar, nested),
+          mutatesState,
+        };
+      }
+    }
+    const plainDestCtx = parentScope.destructuredContexts?.get(trimmed);
+    if (plainDestCtx && plainDestCtx.kind !== "reactive") {
+      return plainDestCtx;
+    }
+    const plainDotIdx = trimmed.indexOf(".");
+    if (plainDotIdx > 0 && parentScope.contextVars) {
+      const objName = trimmed.slice(0, plainDotIdx);
+      const fieldName = trimmed.slice(plainDotIdx + 1);
+      const ctxBinding = parentScope.contextVars.get(objName)?.get(fieldName);
+      if (ctxBinding && ctxBinding.kind !== "reactive") return ctxBinding;
     }
 
     const sysRes = rewriteInScope(trimmed, "expr", parentScope, {
@@ -923,6 +1041,86 @@ export function flattenProgram(
     }
   }
 
+  function resolveProviderChain(
+    providerId: string | undefined,
+    providers: readonly ContextProviderIR[] | undefined,
+    baseContexts: ReadonlyMap<string, Map<string, PropBinding>>,
+    parentScope: InstanceScope,
+    parentCallGraph: ReturnType<typeof buildCallGraph>,
+    parentReactiveNames: ReadonlySet<string>,
+    parentListNames: ReadonlySet<string>,
+    frozenCtx: {
+      table: TableSpec;
+      seg: SystemSegment;
+      guard: HostGuardIR | undefined;
+      childPrefix: string;
+      insertAt: number;
+    },
+  ): ReadonlyMap<string, Map<string, PropBinding>> {
+    if (!providerId || !providers || providers.length === 0) {
+      return baseContexts;
+    }
+    const provById = new Map<string, ContextProviderIR>();
+    for (const p of providers) provById.set(p.id, p);
+
+    const chain: ContextProviderIR[] = [];
+    let curId: string | undefined = providerId;
+    while (curId) {
+      const p = provById.get(curId);
+      if (!p) break;
+      chain.push(p);
+      curId = p.parentProviderId;
+    }
+    chain.reverse();
+
+    const nextContexts = new Map<string, Map<string, PropBinding>>(baseContexts);
+    for (const prov of chain) {
+      const decl = contextDeclMap.get(prov.contextName);
+      if (!decl) {
+        throw new Error(
+          `[Levia] Unknown context "${prov.contextName}" in <${prov.contextName}.Provider>. Declare it with createContext<T>().`,
+        );
+      }
+      const fieldBindings = new Map<string, PropBinding>();
+      for (const p of prov.props) {
+        const fType = decl.fields[p.propName];
+        if (!fType) {
+          throw new Error(
+            `[Levia] Unknown field "${p.propName}" on <${prov.contextName}.Provider>.`,
+          );
+        }
+        fieldBindings.set(
+          p.propName,
+          resolveChildPropBinding(
+            p.propName,
+            p.expr,
+            fType.kind,
+            fType.scalarType,
+            Boolean(p.isEvent),
+            parentScope,
+            `${prov.contextName}.Provider`,
+            parentCallGraph,
+            parentReactiveNames,
+            parentListNames,
+            {
+              ...frozenCtx,
+              childPrefix: `${frozenCtx.childPrefix}ctx_${prov.id}_`,
+            },
+          ),
+        );
+      }
+      for (const requiredField of Object.keys(decl.fields)) {
+        if (!fieldBindings.has(requiredField)) {
+          throw new Error(
+            `[Levia] <${prov.contextName}.Provider> is missing required field "${requiredField}".`,
+          );
+        }
+      }
+      nextContexts.set(prov.contextName, fieldBindings);
+    }
+    return nextContexts;
+  }
+
   function expandComponent(
     comp: ComponentIR,
     table: TableSpec,
@@ -932,6 +1130,7 @@ export function flattenProgram(
     guard: HostGuardIR | undefined,
     ancestors: Set<string>,
     pendingLoopsOut: PendingLoopExpansion[],
+    activeContexts: ReadonlyMap<string, Map<string, PropBinding>>,
     loopItem?: { itemName: string; fields: Map<string, AtomicType> },
     inheritedParentHostCol?: string,
   ): SystemSegment {
@@ -994,11 +1193,39 @@ export function flattenProgram(
       }
     }
 
+    const contextVars = new Map<string, Map<string, PropBinding>>();
+    const destructuredContexts = new Map<string, PropBinding>();
+    for (const ctxUse of comp.contexts ?? []) {
+      const bound = activeContexts.get(ctxUse.contextName);
+      if (!bound) {
+        throw new Error(
+          `[Levia] Component "${comp.name}" calls useContext(${ctxUse.contextName}), but no enclosing <${ctxUse.contextName}.Provider> was found.`,
+        );
+      }
+      if (ctxUse.varName) {
+        contextVars.set(ctxUse.varName, bound);
+      }
+      if (ctxUse.destructured) {
+        for (const [localName, fieldName] of Object.entries(ctxUse.destructured)) {
+          const b = bound.get(fieldName);
+          if (!b) {
+            throw new Error(
+              `[Levia] Unknown field "${fieldName}" destructured from useContext(${ctxUse.contextName}) in "${comp.name}".`,
+            );
+          }
+          destructuredContexts.set(localName, b);
+        }
+      }
+    }
+
     const scope: InstanceScope = {
       table,
       prefix,
       propsParam: comp.propsParam,
+      ...(comp.propsDestructured ? { propsDestructured: comp.propsDestructured } : {}),
       propBindings,
+      ...(contextVars.size > 0 ? { contextVars } : {}),
+      ...(destructuredContexts.size > 0 ? { destructuredContexts } : {}),
       localReactive,
       localLists,
       localResources,
@@ -1167,6 +1394,38 @@ export function flattenProgram(
             if (!binding || binding.kind !== "reactive" || !binding.colRef) {
               throw new Error(
                 `[Levia] Unknown reactive prop dependency "${dep}" in "${comp.name}".`,
+              );
+            }
+            deps.push(binding.colRef);
+            tables[binding.colRef.tableIdx].subscribed.add(binding.colRef.colName);
+          } else if (comp.propsDestructured && dep in comp.propsDestructured) {
+            const propKey = comp.propsDestructured[dep];
+            const binding = propBindings.get(propKey);
+            if (!binding || binding.kind !== "reactive" || !binding.colRef) {
+              throw new Error(
+                `[Levia] Dependency "${dep}" is a static prop, not Reactive<T>, in "${comp.name}".`,
+              );
+            }
+            deps.push(binding.colRef);
+            tables[binding.colRef.tableIdx].subscribed.add(binding.colRef.colName);
+          } else if (destructuredContexts.has(dep)) {
+            const binding = destructuredContexts.get(dep)!;
+            if (binding.kind !== "reactive" || !binding.colRef) {
+              throw new Error(
+                `[Levia] Dependency "${dep}" is a static context field, not Reactive<T>, in "${comp.name}".`,
+              );
+            }
+            deps.push(binding.colRef);
+            tables[binding.colRef.tableIdx].subscribed.add(binding.colRef.colName);
+          } else if (dep.includes(".")) {
+            const dotIdx = dep.indexOf(".");
+            const objName = dep.slice(0, dotIdx);
+            const fieldName = dep.slice(dotIdx + 1);
+            const ctxMap = contextVars.get(objName);
+            const binding = ctxMap?.get(fieldName);
+            if (!binding || binding.kind !== "reactive" || !binding.colRef) {
+              throw new Error(
+                `[Levia] Unknown or non-reactive context dependency "${dep}" in "${comp.name}".`,
               );
             }
             deps.push(binding.colRef);
@@ -1453,6 +1712,22 @@ export function flattenProgram(
             ),
           );
         }
+        const childContexts = resolveProviderChain(
+          ch.providerId,
+          comp.providers,
+          activeContexts,
+          scope,
+          callGraph,
+          allReactiveNames,
+          allListNames,
+          {
+            table,
+            seg: currentSeg,
+            guard: chGuard,
+            childPrefix,
+            insertAt: childInitInsertAt,
+          },
+        );
         const childParentHostCol = ch.parentHostId
           ? `${prefix}${ch.parentHostId}`
           : inheritedParentHostCol;
@@ -1465,6 +1740,7 @@ export function flattenProgram(
           chGuard,
           nextAncestors,
           pendingLoopsOut,
+          childContexts,
           loopItem,
           childParentHostCol,
         );
@@ -1497,6 +1773,23 @@ export function flattenProgram(
         const fieldMap = new Map<string, AtomicType>();
         for (const f of listInfo.decl.fields) fieldMap.set(f.name, f.type);
 
+        const loopContexts = resolveProviderChain(
+          loop.providerId,
+          comp.providers,
+          activeContexts,
+          scope,
+          callGraph,
+          allReactiveNames,
+          allListNames,
+          {
+            table,
+            seg: currentSeg,
+            guard: loopGuard,
+            childPrefix: `${prefix}${loop.id}_`,
+            insertAt: getInitBucket(currentSeg, loopGuard).length,
+          },
+        );
+
         // Expand loop body into childTable & childSeg
         expandLoopBody(
           loop,
@@ -1509,6 +1802,7 @@ export function flattenProgram(
           allListNames,
           nextAncestors,
           pendingLoopsOut,
+          loopContexts,
         );
 
         // Split parent System: subsequent static siblings go into a new segment on parent table!
@@ -1553,13 +1847,21 @@ export function flattenProgram(
     parentListNames: ReadonlySet<string>,
     ancestors: Set<string>,
     pendingLoopsOut: PendingLoopExpansion[],
+    activeContexts: ReadonlyMap<string, Map<string, PropBinding>>,
   ): void {
     // Build a synthetic scope for expressions written directly in the <For> JSX body
     const loopScope: InstanceScope = {
       table: childTable,
       prefix: "",
       propsParam: parentScope.propsParam,
+      ...(parentScope.propsDestructured
+        ? { propsDestructured: parentScope.propsDestructured }
+        : {}),
       propBindings: parentScope.propBindings,
+      ...(parentScope.contextVars ? { contextVars: parentScope.contextVars } : {}),
+      ...(parentScope.destructuredContexts
+        ? { destructuredContexts: parentScope.destructuredContexts }
+        : {}),
       localReactive: parentScope.localReactive,
       localLists: parentScope.localLists,
       localResources: parentScope.localResources,
@@ -1692,6 +1994,22 @@ export function flattenProgram(
             ),
           );
         }
+        const childContexts = resolveProviderChain(
+          ch.providerId,
+          loop.providers,
+          activeContexts,
+          loopScope,
+          parentCallGraph,
+          parentReactiveNames,
+          parentListNames,
+          {
+            table: childTable,
+            seg: curSeg,
+            guard: chGuard,
+            childPrefix,
+            insertAt: childInitInsertAt,
+          },
+        );
         curSeg = expandComponent(
           childComp,
           childTable,
@@ -1701,6 +2019,7 @@ export function flattenProgram(
           chGuard,
           ancestors,
           pendingLoopsOut,
+          childContexts,
           {
             itemName: loop.itemName,
             ...(loop.indexName ? { indexName: loop.indexName } : {}),
@@ -1726,6 +2045,7 @@ export function flattenProgram(
     undefined,
     new Set(),
     pendingLoops,
+    new Map(),
   );
 
   // Compute DOM anchor host for each <For> table and guarded <If> host

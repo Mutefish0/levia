@@ -376,7 +376,8 @@ export function planSteadyGroups(
 }
 
 /**
- * Pure CSE for parent row lookup inside any loop body of a `<List>` child table.
+ * Pure CSE for single- and multi-level ancestor row lookups inside any loop body of a `<List>` child table.
+ * Walks up the `parentTableIdx` chain, extracting `__pRow`, `__pRow1`, ... whenever a lookup appears >= 2 times.
  */
 export function applyParentRowCSE(
   tables: readonly TableSpec[],
@@ -386,27 +387,48 @@ export function applyParentRowCSE(
   insertIndent: string,
 ): string[] {
   if (!table.isLoop || table.parentTableIdx === undefined) return bodyLines;
-  const pTable = tables[table.parentTableIdx];
-  const pIdToRowDecl = decls.find((d) =>
-    d.endsWith(`= ${pTable.archVar}.idToRow;`),
-  );
-  const pIdColDecl = decls.find((d) =>
-    d.endsWith(`= ${table.archVar}.cols.__parentId;`),
-  );
-  if (!pIdToRowDecl || !pIdColDecl) return bodyLines;
-  const pIdToRowVar = pIdToRowDecl.match(/const (\w+)/)![1];
-  const pIdColVar = pIdColDecl.match(/const (\w+)/)![1];
-  const parentRowExpr = `${pIdToRowVar}[${pIdColVar}[__r]]`;
-  let hits = 0;
-  for (const l of bodyLines) {
-    let idx = l.indexOf(parentRowExpr);
-    while (idx !== -1) {
-      hits++;
-      idx = l.indexOf(parentRowExpr, idx + parentRowExpr.length);
+
+  let out = bodyLines;
+  const insertedDecls: string[] = [];
+  let curTable: TableSpec = table;
+  let curRowVar = "__r";
+  let level = 0;
+
+  while (curTable.isLoop && curTable.parentTableIdx !== undefined) {
+    const pTable = tables[curTable.parentTableIdx];
+    const pIdToRowDecl = decls.find((d) =>
+      d.endsWith(`= ${pTable.archVar}.idToRow;`),
+    );
+    const pIdColDecl = decls.find((d) =>
+      d.endsWith(`= ${curTable.archVar}.cols.__parentId;`),
+    );
+    if (!pIdToRowDecl || !pIdColDecl) break;
+
+    const pIdToRowVar = pIdToRowDecl.match(/const (\w+)/)![1];
+    const pIdColVar = pIdColDecl.match(/const (\w+)/)![1];
+    const parentRowExpr = `${pIdToRowVar}[${pIdColVar}[${curRowVar}]]`;
+
+    let hits = 0;
+    for (const l of out) {
+      let idx = l.indexOf(parentRowExpr);
+      while (idx !== -1) {
+        hits++;
+        idx = l.indexOf(parentRowExpr, idx + parentRowExpr.length);
+      }
     }
+    if (hits < 2) break;
+
+    const rowVarName = level === 0 ? "__pRow" : `__pRow${level}`;
+    out = out.map((l) => l.replaceAll(parentRowExpr, rowVarName));
+    insertedDecls.push(`${insertIndent}const ${rowVarName} = ${parentRowExpr};`);
+
+    curTable = pTable;
+    curRowVar = rowVarName;
+    level++;
   }
-  if (hits < 2) return bodyLines;
-  const out = bodyLines.map((l) => l.replaceAll(parentRowExpr, "__pRow"));
+
+  if (insertedDecls.length === 0) return bodyLines;
+
   let insertAt = out.findIndex((l) => l.includes("if (__st === 3) continue;"));
   if (insertAt === -1) {
     const guardContinueIdx = out.findIndex(
@@ -425,7 +447,7 @@ export function applyParentRowCSE(
     }
   }
   if (insertAt !== -1) {
-    out.splice(insertAt + 1, 0, `${insertIndent}const __pRow = ${parentRowExpr};`);
+    out.splice(insertAt + 1, 0, ...insertedDecls);
   }
   return out;
 }

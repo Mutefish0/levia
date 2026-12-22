@@ -6,6 +6,7 @@ import {
   defineOperator,
   flush,
   flushPass,
+  flushSync,
   registerCompact,
   registerFinalizer,
   registerRowMutations,
@@ -195,6 +196,123 @@ describe("levia: Streaming DB Fixed-Point Scheduler", () => {
     expect(trace).toEqual([1, 2]);
     expect(commitCount).toBe(1);
     expect(arch.cols.x[arch.idToRow[id]]).toBe(2);
+  });
+
+  it("flushSync(steps) converges dataflow after each step and commits hosts once at the end", () => {
+    const arch = createTable({ x: "i32", x_next: "i32", x_prev: "i32", doubled: "i32" });
+    const id = arch.alloc();
+    const row = () => arch.idToRow[id];
+    const events: string[] = [];
+
+    const prevAdapter = setHostAdapter({
+      createHost: () => ({ props: {} }),
+      setHostProp: () => {},
+      beginCommit: () => events.push("beginCommit"),
+      endCommit: () => events.push("endCommit"),
+    });
+
+    try {
+      disposers.push(
+        registerStagingCommit(() => {
+          for (let r = 0; r < arch.count; r++) {
+            arch.cols.x_prev[r] = arch.cols.x[r];
+            arch.cols.x[r] = arch.cols.x_next[r];
+          }
+        }),
+      );
+
+      disposers.push(
+        defineOperator(() => {
+          for (let r = 0; r < arch.count; r++) {
+            if (!Object.is(arch.cols.x_prev[r], arch.cols.x[r])) {
+              const val = arch.cols.x[r];
+              arch.cols.doubled[r] = val * 2;
+              events.push(`op:${val}`);
+              // Multi-pass inside step a: 1 -> 2
+              if (val === 1) {
+                arch.cols.x_next[r] = 2;
+                scheduleFlush();
+              }
+            }
+          }
+        }),
+      );
+
+      disposers.push(registerSink(() => events.push(`sink:${arch.cols.doubled[row()]}`)));
+      disposers.push(registerFinalizer(() => events.push("finalizer")));
+      disposers.push(registerCompact(() => events.push("compact")));
+
+      flushSync([
+        () => {
+          events.push("step:a");
+          arch.cols.x_next[row()] = 1;
+          scheduleFlush();
+        },
+        () => {
+          // Step b sees a's fully converged state (1 -> 2, doubled = 4) before any host commit
+          events.push(`step:b:doubled=${arch.cols.doubled[row()]}`);
+          arch.cols.x_next[row()] = arch.cols.doubled[row()] + 1; // 5
+          scheduleFlush();
+        },
+        () => {
+          // Step c sees b's converged state (5, doubled = 10)
+          events.push(`step:c:doubled=${arch.cols.doubled[row()]}`);
+          arch.cols.x_next[row()] = arch.cols.doubled[row()]; // 10
+          scheduleFlush();
+        },
+      ]);
+      events.push("finished");
+
+      expect(events).toEqual([
+        "step:a",
+        "op:1",
+        "op:2",
+        "step:b:doubled=4",
+        "op:5",
+        "step:c:doubled=10",
+        "op:10",
+        "beginCommit",
+        "sink:20",
+        "endCommit",
+        "finalizer",
+        "compact",
+        "finished",
+      ]);
+    } finally {
+      setHostAdapter(prevAdapter);
+    }
+  });
+
+  it("flushSync([]) skips commit when no work is scheduled and still commits prior work if a later step throws", () => {
+    let commits = 0;
+    disposers.push(registerSink(() => { commits++; }));
+
+    flushSync([]);
+    expect(commits).toBe(0);
+
+    expect(() =>
+      flushSync([
+        () => {
+          scheduleFlush();
+        },
+        () => {
+          throw new Error("boom");
+        },
+      ]),
+    ).toThrow("boom");
+
+    // Step 1's committed dataflow was still flushed to sinks in finally
+    expect(commits).toBe(1);
+  });
+
+  it("flushSync throws if called re-entrantly during an active flush", () => {
+    expect(() =>
+      flushSync([
+        () => {
+          flushSync([]);
+        },
+      ]),
+    ).toThrow(/cannot be called while a flush is already in progress/);
   });
 
   it("supports default host creation, prop updates, and removal", () => {

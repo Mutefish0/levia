@@ -166,3 +166,31 @@ export function List<T extends ListItemConstraint>(_props: {
     "[Levia] <List> is a compile-time component and must be compiled by @levia/compiler.",
   );
 }
+
+// ============================================================================
+// Compile-Time Context Primitives (1-level flat record, Static + Reactive<T>)
+// ============================================================================
+
+export interface Context<T extends Record<string, unknown>> {
+  readonly Provider: (props: T & { children?: unknown }) => any;
+}
+
+/**
+ * 编译期原语：声明跨层级 Context（1 层扁平对象，支持静态字段、回调与 Reactive<T> 列引用）。
+ */
+export function createContext<T extends Record<string, unknown>>(): Context<T> {
+  throw new Error(
+    "[Levia] createContext<T>() is a compile-time primitive and must be compiled by @levia/compiler.",
+  );
+}
+
+/**
+ * 编译期原语：消费最近祖先 <Ctx.Provider> 提供的 Context（支持整对象绑定或 1 层解构）。
+ */
+export function useContext<T extends Record<string, unknown>>(
+  _ctx: Context<T>,
+): T {
+  throw new Error(
+    "[Levia] useContext() is a compile-time primitive and must be compiled by @levia/compiler.",
+  );
+}

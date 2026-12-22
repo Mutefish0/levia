@@ -3,6 +3,7 @@ import type { CompilerBackend } from "./backend.js";
 import type {
   CompileResult,
   ComponentIR,
+  ContextDeclIR,
   ParsedModule,
   ProjectLoader,
 } from "./ir.js";
@@ -62,6 +63,7 @@ export function compileProjectFromLoader(
   const visited = new Set<string>();
   const dependencies: string[] = [];
   const allComponents: ComponentIR[] = [];
+  const allContexts: ContextDeclIR[] = [];
   const allModuleStatements: string[] = [];
   const extraRuntimeImports = new Set<string>();
   let entryDefaultCompName = loader.entryComponentName;
@@ -98,7 +100,10 @@ export function compileProjectFromLoader(
       }
       if (!inlineNonComponentFiles) {
         const targetParsed = loadParsed(resolved);
-        if (targetParsed.components.length === 0) {
+        if (
+          targetParsed.components.length === 0 &&
+          (targetParsed.contexts?.length ?? 0) === 0
+        ) {
           const rewritten =
             filePath === entryFile
               ? rel.code
@@ -132,6 +137,9 @@ export function compileProjectFromLoader(
     for (const c of parsed.components) {
       allComponents.push(c);
     }
+    for (const ctx of parsed.contexts ?? []) {
+      allContexts.push(ctx);
+    }
   }
 
   visitFile(entryFile);
@@ -147,6 +155,7 @@ export function compileProjectFromLoader(
     backend: loader.backend,
     extraRuntimeImports,
     prelude,
+    contexts: allContexts,
   });
 
   return {
@@ -203,5 +212,6 @@ export function compile(
     backend: options?.backend,
     extraRuntimeImports: parsed.extraRuntimeImports,
     prelude,
+    contexts: parsed.contexts,
   });
 }

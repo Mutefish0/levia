@@ -5,6 +5,9 @@ import type {
   ChildComponentIR,
   ChildPropIR,
   ComponentIR,
+  ContextDeclIR,
+  ContextProviderIR,
+  ContextUseIR,
   EffectDeclIR,
   ForLoopIR,
   HookStepIR,
@@ -53,7 +56,39 @@ const HOOK_NAMES = new Set([
   "useEffect",
   "useList",
   "useResource",
+  "useContext",
 ]);
+
+function extractFlatObjectPattern(
+  pattern: any,
+  context: string,
+): Record<string, string> {
+  const mapping: Record<string, string> = {};
+  for (const prop of pattern.properties ?? []) {
+    if (prop.type === "RestElement") {
+      throw new Error(
+        `[Levia] Rest destructuring (...rest) is not supported in ${context}.`,
+      );
+    }
+    if (prop.type !== "Property" || prop.computed) {
+      throw new Error(
+        `[Levia] Only plain 1-level object destructuring is supported in ${context}.`,
+      );
+    }
+    if (prop.key?.type !== "Identifier") {
+      throw new Error(
+        `[Levia] Only identifier property keys are supported in ${context} destructuring.`,
+      );
+    }
+    if (prop.value?.type !== "Identifier") {
+      throw new Error(
+        `[Levia] Nested destructuring and default values are not supported in ${context} destructuring (got "${prop.key.name}").`,
+      );
+    }
+    mapping[prop.value.name] = prop.key.name;
+  }
+  return mapping;
+}
 
 const WALK_SKIP = new Set(["type", "start", "end", "loc", "range", "raw"]);
 
@@ -255,7 +290,7 @@ function checkNoInitialItemIds(expr: any): void {
 function extractDepsArray(
   node: any,
   source: string,
-  propsParam: string | undefined,
+  allowedMemberObjects: ReadonlySet<string>,
   context: string,
 ): string[] {
   const unwrapped = unwrapParens(node);
@@ -283,8 +318,8 @@ function extractDepsArray(
           `[Levia] "${slice(source, item)}" is a staged value and cannot be used as a dependency in ${context}.`,
         );
       }
-      if (propsParam && item.object.name === propsParam) {
-        depName = `${propsParam}.${item.property.name}`;
+      if (allowedMemberObjects.has(item.object.name)) {
+        depName = `${item.object.name}.${item.property.name}`;
       }
     }
     if (!depName) {
@@ -572,26 +607,75 @@ function inspectPropsType(
 function validateEffectDeps(
   scope: ComponentIR | ForLoopIR,
   propsParam?: string,
+  propsDestructured?: Record<string, string>,
   propTypes?: Record<string, PropTypeInfo>,
+  contexts?: readonly ContextUseIR[],
+  moduleContexts?: ReadonlyMap<string, ContextDeclIR>,
   inherited: string[] = [],
 ): void {
   const reactive = new Set(inherited);
-  if (propsParam && propTypes) {
+  const deferredContextPrefixes = new Set<string>();
+  const deferredContextIds = new Set<string>();
+
+  if (propsParam && !propsDestructured && propTypes) {
     for (const [k, info] of Object.entries(propTypes)) {
       if (info.kind === "reactive") {
         reactive.add(`${propsParam}.${k}`);
       }
     }
   }
+  if (propsDestructured && propTypes) {
+    for (const [localName, propName] of Object.entries(propsDestructured)) {
+      if (propTypes[propName]?.kind === "reactive") {
+        reactive.add(localName);
+      }
+    }
+  }
+  if (contexts) {
+    for (const c of contexts) {
+      const decl = moduleContexts?.get(c.contextName);
+      if (decl) {
+        if (c.varName) {
+          for (const [k, info] of Object.entries(decl.fields)) {
+            if (info.kind === "reactive") {
+              reactive.add(`${c.varName}.${k}`);
+            }
+          }
+        }
+        if (c.destructured) {
+          for (const [localName, fieldName] of Object.entries(c.destructured)) {
+            if (decl.fields[fieldName]?.kind === "reactive") {
+              reactive.add(localName);
+            }
+          }
+        }
+      } else {
+        // Cross-file context: validated in flattenProgram once all project contexts are loaded
+        if (c.varName) deferredContextPrefixes.add(`${c.varName}.`);
+        if (c.destructured) {
+          for (const localName of Object.keys(c.destructured)) {
+            deferredContextIds.add(localName);
+          }
+        }
+      }
+    }
+  }
+
   for (const step of scope.init ?? []) {
     if (step.kind === "statement") {
-      for (const name of step.bindings) reactive.delete(name);
+      for (const name of step.bindings) {
+        reactive.delete(name);
+        deferredContextIds.delete(name);
+      }
       continue;
     }
     if (step.kind === "effect") {
       const eff = scope.effects[step.index];
       for (const dep of eff.deps) {
-        if (!reactive.has(dep)) {
+        const isDeferred =
+          deferredContextIds.has(dep) ||
+          [...deferredContextPrefixes].some((p) => dep.startsWith(p));
+        if (!reactive.has(dep) && !isDeferred) {
           throw new Error(
             `[Levia] Unknown dependency "${dep}". Only previously declared reactive values (useSource, useMemo) or Reactive<T> props are allowed.`,
           );
@@ -608,7 +692,10 @@ function validateEffectDeps(
     validateEffectDeps(
       loop,
       propsParam,
+      propsDestructured,
       propTypes,
+      contexts,
+      moduleContexts,
       [...reactive].filter((n) => n !== loop.itemName && n !== loop.indexName),
     );
   }
@@ -647,6 +734,7 @@ function extractJsxPropValue(attr: any, source: string): string {
 interface RenderCollector {
   hosts: HostNodeIR[];
   children: ChildComponentIR[];
+  providers: ContextProviderIR[];
   branches: IfBranchIR[];
   loops: ForLoopIR[];
   templateOrder: TemplateOrderItemIR[];
@@ -659,6 +747,7 @@ function collectJsxNode(
   out: RenderCollector,
   guard?: HostGuardIR,
   parentHostId?: string,
+  providerId?: string,
 ): void {
   const cur = unwrapParens(node);
   if (!cur) return;
@@ -681,7 +770,7 @@ function collectJsxNode(
 
   if (cur.type === "JSXFragment") {
     for (const child of cur.children ?? []) {
-      collectJsxNode(child, source, scopeName, out, guard, parentHostId);
+      collectJsxNode(child, source, scopeName, out, guard, parentHostId, providerId);
     }
     return;
   }
@@ -690,7 +779,7 @@ function collectJsxNode(
     if (!cur.expression || cur.expression.type === "JSXEmptyExpression") return;
     const inner = unwrapParens(cur.expression);
     if (isJsxNode(inner)) {
-      collectJsxNode(inner, source, scopeName, out, guard, parentHostId);
+      collectJsxNode(inner, source, scopeName, out, guard, parentHostId, providerId);
       return;
     }
     if (containsJsxNode(inner)) {
@@ -715,6 +804,43 @@ function collectJsxNode(
     const tagName = slice(source, opening.name);
     const attrs: any[] = opening.attributes ?? [];
     const jsxChildren: any[] = cur.children ?? [];
+
+    // <Ctx.Provider propA={...} propB={...}>...</Ctx.Provider>
+    if (
+      opening.name?.type === "JSXMemberExpression" &&
+      opening.name.object?.type === "JSXIdentifier" &&
+      opening.name.property?.type === "JSXIdentifier" &&
+      opening.name.property.name === "Provider"
+    ) {
+      const contextName: string = opening.name.object.name;
+      const props: ChildPropIR[] = [];
+      for (const attr of attrs) {
+        if (attr.type !== "JSXAttribute" || attr.name?.type !== "JSXIdentifier") {
+          throw new Error(
+            `[Levia] Spread attributes are not supported on <${tagName}> in "${scopeName}".`,
+          );
+        }
+        const propName = attr.name.name;
+        const expr = extractJsxPropValue(attr, source);
+        props.push({
+          propName,
+          expr,
+          ...(isEventPropName(propName) ? { isEvent: true } : {}),
+        });
+      }
+      const nextProviderId = `provider${out.providers.length}`;
+      out.providers.push({
+        id: nextProviderId,
+        contextName,
+        props,
+        ...(guard ? { guard } : {}),
+        ...(providerId ? { parentProviderId: providerId } : {}),
+      });
+      for (const child of jsxChildren) {
+        collectJsxNode(child, source, scopeName, out, guard, parentHostId, nextProviderId);
+      }
+      return;
+    }
 
     if (tagName === "If") {
       const whenAttr = getJsxAttr(attrs, "when");
@@ -753,10 +879,10 @@ function collectJsxNode(
       out.templateOrder.push({ kind: "if", index: branchIdx });
 
       for (const child of jsxChildren) {
-        collectJsxNode(child, source, scopeName, out, { branchId, state: 1 }, parentHostId);
+        collectJsxNode(child, source, scopeName, out, { branchId, state: 1 }, parentHostId, providerId);
       }
       if (elseNode) {
-        collectJsxNode(elseNode, source, scopeName, out, { branchId, state: 2 }, parentHostId);
+        collectJsxNode(elseNode, source, scopeName, out, { branchId, state: 2 }, parentHostId, providerId);
       }
       return;
     }
@@ -831,6 +957,7 @@ function collectJsxNode(
       const loopCollector: RenderCollector = {
         hosts: [],
         children: [],
+        providers: [],
         branches: [],
         loops: [],
         templateOrder: [],
@@ -846,12 +973,16 @@ function collectJsxNode(
         iterableExpr: slice(source, ofAttr.value.expression),
         ...(guard ? { guard } : {}),
         ...(parentHostId ? { parentHostId } : {}),
+        ...(providerId ? { providerId } : {}),
         atomics: [],
         memos: [],
         effects: [],
         hosts: loopCollector.hosts,
         ...(loopCollector.children.length > 0
           ? { children: loopCollector.children }
+          : {}),
+        ...(loopCollector.providers.length > 0
+          ? { providers: loopCollector.providers }
           : {}),
         ...(loopCollector.branches.length > 0
           ? { branches: loopCollector.branches }
@@ -941,7 +1072,7 @@ function collectJsxNode(
 
       if (!(allTextOrScalar && textParts.length > 0)) {
         for (const child of jsxChildren) {
-          collectJsxNode(child, source, scopeName, out, guard, hostId);
+          collectJsxNode(child, source, scopeName, out, guard, hostId, providerId);
         }
       }
       return;
@@ -970,6 +1101,7 @@ function collectJsxNode(
         props,
         ...(guard ? { guard } : {}),
         ...(parentHostId ? { parentHostId } : {}),
+        ...(providerId ? { providerId } : {}),
       });
       out.templateOrder.push({ kind: "child", index: childIdx });
       return;
@@ -985,6 +1117,7 @@ function parseComponentFunction(
   source: string,
   fnNode: any,
   types: Map<string, any>,
+  moduleContexts: ReadonlyMap<string, ContextDeclIR>,
 ): ComponentIR | null {
   if (!fnNode.id?.name || fnNode.body?.type !== "BlockStatement") return null;
   const stmts: any[] = fnNode.body.body ?? [];
@@ -1001,6 +1134,7 @@ function parseComponentFunction(
 
   const componentName: string = fnNode.id.name;
   let propsParam: string | undefined;
+  let propsDestructured: Record<string, string> | undefined;
   let propTypes: Record<string, PropTypeInfo> | undefined;
 
   const params: any[] = fnNode.params ?? [];
@@ -1009,9 +1143,16 @@ function parseComponentFunction(
     if (p0.type === "Identifier") {
       propsParam = p0.name;
       propTypes = inspectPropsType(p0.typeAnnotation?.typeAnnotation, types, source);
+    } else if (p0.type === "ObjectPattern") {
+      propsParam = "__props";
+      propsDestructured = extractFlatObjectPattern(
+        p0,
+        `component "${componentName}" props`,
+      );
+      propTypes = inspectPropsType(p0.typeAnnotation?.typeAnnotation, types, source);
     } else {
       throw new Error(
-        `[Levia] Component "${componentName}" props parameter must be a simple identifier.`,
+        `[Levia] Component "${componentName}" props parameter must be a simple identifier or 1-level object destructuring pattern.`,
       );
     }
   }
@@ -1021,6 +1162,11 @@ function parseComponentFunction(
   const effects: EffectDeclIR[] = [];
   const lists: ListDeclIR[] = [];
   const resources: ResourceDeclIR[] = [];
+  const contexts: ContextUseIR[] = [];
+  const allowedMemberObjects = new Set<string>();
+  if (propsParam && !propsDestructured) {
+    allowedMemberObjects.add(propsParam);
+  }
   const pipeline: HookStepIR[] = [];
   const init: InitStepIR[] = [];
 
@@ -1127,6 +1273,36 @@ function parseComponentFunction(
             continue;
           }
 
+          if (callee === "useContext") {
+            if (stmt.kind !== "const") {
+              throw new Error(
+                "[Levia] useContext() must be assigned to a const binding.",
+              );
+            }
+            const args: any[] = initExpr.arguments ?? [];
+            if (args.length !== 1 || args[0]?.type !== "Identifier") {
+              throw new Error(
+                "[Levia] useContext(Ctx) requires 1 static Context identifier argument.",
+              );
+            }
+            const contextName: string = args[0].name;
+            if (decl.id?.type === "Identifier") {
+              contexts.push({ contextName, varName: decl.id.name });
+              allowedMemberObjects.add(decl.id.name);
+            } else if (decl.id?.type === "ObjectPattern") {
+              const destructured = extractFlatObjectPattern(
+                decl.id,
+                `useContext(${contextName})`,
+              );
+              contexts.push({ contextName, destructured });
+            } else {
+              throw new Error(
+                "[Levia] useContext() must be assigned to an identifier or 1-level object destructuring pattern.",
+              );
+            }
+            continue;
+          }
+
           throw new Error(`[Levia] ${callee}() cannot be assigned to a variable.`);
         }
 
@@ -1160,7 +1336,7 @@ function parseComponentFunction(
           const deps = extractDepsArray(
             expr.arguments[1],
             source,
-            propsParam,
+            allowedMemberObjects,
             "useEffect()",
           );
           init.push({ kind: "effect", index: effects.length });
@@ -1203,6 +1379,7 @@ function parseComponentFunction(
   const renderOut: RenderCollector = {
     hosts: [],
     children: [],
+    providers: [],
     branches: [],
     loops: [],
     templateOrder: [],
@@ -1212,7 +1389,9 @@ function parseComponentFunction(
   const ir: ComponentIR = {
     name: componentName,
     ...(propsParam ? { propsParam } : {}),
+    ...(propsDestructured ? { propsDestructured } : {}),
     ...(propTypes && Object.keys(propTypes).length > 0 ? { propTypes } : {}),
+    ...(contexts.length > 0 ? { contexts } : {}),
     atomics,
     memos,
     effects,
@@ -1220,6 +1399,7 @@ function parseComponentFunction(
     ...(resources.length > 0 ? { resources } : {}),
     hosts: renderOut.hosts,
     ...(renderOut.children.length > 0 ? { children: renderOut.children } : {}),
+    ...(renderOut.providers.length > 0 ? { providers: renderOut.providers } : {}),
     ...(renderOut.branches.length > 0 ? { branches: renderOut.branches } : {}),
     ...(renderOut.loops.length > 0 ? { loops: renderOut.loops } : {}),
     ...(renderOut.templateOrder.length > 0
@@ -1229,7 +1409,14 @@ function parseComponentFunction(
     init,
   };
 
-  validateEffectDeps(ir, propsParam, propTypes);
+  validateEffectDeps(
+    ir,
+    propsParam,
+    propsDestructured,
+    propTypes,
+    contexts,
+    moduleContexts,
+  );
   return ir;
 }
 
@@ -1239,9 +1426,54 @@ const COMPILE_TIME_RUNTIME_EXPORTS = new Set([
   "useEffect",
   "useList",
   "useResource",
+  "createContext",
+  "useContext",
   "If",
   "List",
 ]);
+
+function tryParseContextDecl(
+  decl: any,
+  types: Map<string, any>,
+  source: string,
+): ContextDeclIR | null {
+  if (decl?.type !== "VariableDeclaration") return null;
+  const decls: any[] = decl.declarations ?? [];
+  if (decls.length !== 1) return null;
+  const d = decls[0];
+  const initExpr = d.init;
+  if (
+    initExpr?.type !== "CallExpression" ||
+    initExpr.callee?.type !== "Identifier" ||
+    initExpr.callee.name !== "createContext"
+  ) {
+    return null;
+  }
+  if (decl.kind !== "const" || d.id?.type !== "Identifier") {
+    throw new Error(
+      "[Levia] createContext<T>() must be assigned to a top-level const identifier, e.g. const ThemeCtx = createContext<{ ... }>().",
+    );
+  }
+  if ((initExpr.arguments ?? []).length > 0) {
+    throw new Error(
+      `[Levia] createContext<T>() for "${d.id.name}" takes no runtime arguments. Provide values via <${d.id.name}.Provider ...>.`,
+    );
+  }
+  const typeParams: any[] = initExpr.typeArguments?.params ?? [];
+  if (typeParams.length !== 1) {
+    throw new Error(
+      `[Levia] createContext<T>() for "${d.id.name}" requires 1 object type argument, e.g. createContext<{ color: Reactive<string>; fontSize: number }>().`,
+    );
+  }
+  const members = resolveTypeMembers(typeParams[0], types);
+  if (!members) {
+    throw new Error(
+      `[Levia] createContext<T>() for "${d.id.name}" requires a 1-level object type argument.`,
+    );
+  }
+  const fields = inspectPropsType(typeParams[0], types, source);
+  return { name: d.id.name, fields };
+}
 
 export function parseModule(source: string, filename: string): ParsedModule {
   if (!filename) {
@@ -1250,6 +1482,9 @@ export function parseModule(source: string, filename: string): ParsedModule {
 
   const program = parseTsxModule(source, filename);
   const types = new Map<string, any>();
+  const contexts: ContextDeclIR[] = [];
+  const moduleContexts = new Map<string, ContextDeclIR>();
+  const contextStmtSet = new Set<any>();
 
   for (const stmt of program.body ?? []) {
     const node =
@@ -1267,6 +1502,21 @@ export function parseModule(source: string, filename: string): ParsedModule {
     }
   }
 
+  // Pass 1: collect top-level createContext<T>() declarations before parsing components
+  for (const stmt of program.body ?? []) {
+    const decl =
+      stmt.type === "ExportNamedDeclaration" ||
+      stmt.type === "ExportDefaultDeclaration"
+        ? stmt.declaration
+        : stmt;
+    const ctxDecl = tryParseContextDecl(decl, types, source);
+    if (ctxDecl) {
+      contexts.push(ctxDecl);
+      moduleContexts.set(ctxDecl.name, ctxDecl);
+      contextStmtSet.add(stmt);
+    }
+  }
+
   const components: ComponentIR[] = [];
   const moduleStatements: string[] = [];
   const relativeImportStatements: Array<{
@@ -1278,6 +1528,8 @@ export function parseModule(source: string, filename: string): ParsedModule {
   const extraRuntimeImports: string[] = [];
 
   for (const stmt of program.body ?? []) {
+    if (contextStmtSet.has(stmt)) continue;
+
     const decl =
       stmt.type === "ExportNamedDeclaration" ||
       stmt.type === "ExportDefaultDeclaration"
@@ -1285,7 +1537,7 @@ export function parseModule(source: string, filename: string): ParsedModule {
         : stmt;
 
     if (decl?.type === "FunctionDeclaration") {
-      const ir = parseComponentFunction(source, decl, types);
+      const ir = parseComponentFunction(source, decl, types, moduleContexts);
       if (ir) {
         components.push(ir);
         continue;
@@ -1326,6 +1578,7 @@ export function parseModule(source: string, filename: string): ParsedModule {
   return {
     filename,
     components,
+    ...(contexts.length > 0 ? { contexts } : {}),
     moduleStatements,
     relativeImports: relativeImportStatements.map((r) => r.spec),
     relativeImportStatements,

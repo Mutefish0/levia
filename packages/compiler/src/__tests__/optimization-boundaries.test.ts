@@ -3108,5 +3108,91 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       runtime.flush();
       expect(log).toEqual(["l:1=5"]);
     });
+
+    it("extracts multi-level ancestor row CSE (__pRow, __pRow1) in nested <List> tables", () => {
+      const src = `
+        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+
+        type OuterItem = { gid: i32 };
+        type InnerItem = { cid: i32 };
+
+        function Cell(props: {
+          cid: i32;
+          tick: Reactive<i32>;
+          scale: Reactive<i32>;
+          onLog: (s: string) => void;
+        }) {
+          const val = useMemo<i32>(() => props.tick * props.scale + props.cid);
+          useEffect(() => {
+            props.onLog(props.cid + ":" + val);
+          }, [val]);
+          return <host val={val} />;
+        }
+
+        function Group(props: {
+          gid: i32;
+          tick: Reactive<i32>;
+          scale: Reactive<i32>;
+          onLog: (s: string) => void;
+        }) {
+          const cells = useList<InnerItem>([{ cid: 1 }, { cid: 2 }]);
+          return (
+            <List of={cells}>
+              {(c) => (
+                <Cell
+                  cid={c.cid}
+                  tick={props.tick}
+                  scale={props.scale}
+                  onLog={props.onLog}
+                />
+              )}
+            </List>
+          );
+        }
+
+        export function App(props: { onLog: (s: string) => void }) {
+          const tick = useSource<i32>(1);
+          const scale = useSource<i32>(10);
+          const groups = useList<OuterItem>([{ gid: 1 }]);
+          return (
+            <>
+              <host
+                onTick={() => { tick.next = tick + 1; }}
+                onScale={() => { scale.next = scale + 10; }}
+              />
+              <List of={groups}>
+                {(g) => (
+                  <Group
+                    gid={g.gid}
+                    tick={tick}
+                    scale={scale}
+                    onLog={props.onLog}
+                  />
+                )}
+              </List>
+            </>
+          );
+        }
+      `;
+
+      const { code } = compile(src);
+      expect(code).toContain("const __pRow = ");
+      expect(code).toContain("const __pRow1 = ");
+
+      const log: string[] = [];
+      const mod = loadSource(src);
+      const host = mod.App({ onLog: (s: string) => log.push(s) });
+      expect(log).toEqual(["1:11", "2:12"]);
+      log.length = 0;
+
+      host.props.onTick();
+      runtime.flush();
+      expect(log).toEqual(["1:21", "2:22"]);
+      log.length = 0;
+
+      host.props.onScale();
+      runtime.flush();
+      expect(log).toEqual(["1:41", "2:42"]);
+    });
   });
 });

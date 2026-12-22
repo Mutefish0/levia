@@ -42,34 +42,43 @@ function drainMicrotask(): void {
   runFlushPass(true);
 }
 
+function finalizeCommit(): void {
+  passDepth = 0;
+  activeHostAdapter.beginCommit?.();
+  try {
+    runList(sinkHooks);
+  } finally {
+    activeHostAdapter.endCommit?.();
+  }
+  runList(finalizerHooks);
+  runList(compactHooks);
+}
+
+function runDataflowStep(): void {
+  pending = false;
+  runList(stagingCommitHooks);
+  runList(rowMutationHooks);
+  runList(operators);
+
+  if (pending) {
+    passDepth++;
+    if (passDepth > MAX_CONVERGE_PASSES) {
+      passDepth = 0;
+      pending = false;
+      throw new Error(
+        "[Levia] Maximum reactive pass depth exceeded (possible infinite effect loop).",
+      );
+    }
+  }
+}
+
 function runFlushPass(queueNextMicrotask: boolean): void {
   if (flushing || !pending) return;
   flushing = true;
   try {
-    pending = false;
-    runList(stagingCommitHooks);
-    runList(rowMutationHooks);
-    runList(operators);
-
-    if (pending) {
-      passDepth++;
-      if (passDepth > MAX_CONVERGE_PASSES) {
-        passDepth = 0;
-        pending = false;
-        throw new Error(
-          "[Levia] Maximum reactive pass depth exceeded (possible infinite effect loop).",
-        );
-      }
-    } else {
-      passDepth = 0;
-      activeHostAdapter.beginCommit?.();
-      try {
-        runList(sinkHooks);
-      } finally {
-        activeHostAdapter.endCommit?.();
-      }
-      runList(finalizerHooks);
-      runList(compactHooks);
+    runDataflowStep();
+    if (!pending) {
+      finalizeCommit();
     }
   } finally {
     flushing = false;
@@ -110,6 +119,42 @@ export function flush(): void {
   if (pending && !flushing && !microtaskQueued) {
     microtaskQueued = true;
     queueMicrotask(drainMicrotask);
+  }
+}
+
+/**
+ * Synchronously execute a sequence of steps, converging reactive dataflow after each step
+ * without committing hosts in between, then commit hosts, finalizers, and compaction once at the end.
+ */
+export function flushSync(steps: readonly (() => void)[]): void {
+  if (flushing) {
+    throw new Error(
+      "[Levia] flushSync() cannot be called while a flush is already in progress.",
+    );
+  }
+  flushing = true;
+  let didRunDataflow = false;
+  try {
+    for (let i = 0; i < steps.length; i++) {
+      steps[i]();
+      while (pending) {
+        didRunDataflow = true;
+        runDataflowStep();
+      }
+      passDepth = 0;
+    }
+  } finally {
+    try {
+      if (didRunDataflow) {
+        finalizeCommit();
+      }
+    } finally {
+      flushing = false;
+      if (pending && !microtaskQueued) {
+        microtaskQueued = true;
+        queueMicrotask(drainMicrotask);
+      }
+    }
   }
 }
 

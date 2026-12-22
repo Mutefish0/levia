@@ -76,6 +76,29 @@ export interface ChildComponentIR {
   guard?: HostGuardIR;
   /** 若该子组件嵌套在宿主元素内，记录父宿主节点 ID */
   parentHostId?: string;
+  /** 若该子组件嵌套在 <Ctx.Provider> 内，记录最近一层 Provider ID */
+  providerId?: string;
+}
+
+export interface ContextDeclIR {
+  name: string;
+  fields: Record<string, PropTypeInfo>;
+}
+
+export interface ContextProviderIR {
+  id: string;
+  contextName: string;
+  props: ChildPropIR[];
+  guard?: HostGuardIR;
+  parentProviderId?: string;
+}
+
+export interface ContextUseIR {
+  contextName: string;
+  /** 整对象绑定名，如 const theme = useContext(ThemeCtx) */
+  varName?: string;
+  /** 1 层解构绑定：localName -> fieldName，如 const { color: c, fontSize } = useContext(ThemeCtx) */
+  destructured?: Record<string, string>;
 }
 
 export type TemplateOrderItemIR =
@@ -113,11 +136,14 @@ export interface ForLoopIR {
   guard?: HostGuardIR;
   /** 若该 <List> 嵌套在宿主元素内（如 <tbody>），记录父宿主节点 ID */
   parentHostId?: string;
+  /** 若该 <List> 嵌套在 <Ctx.Provider> 内，记录最近一层 Provider ID */
+  providerId?: string;
   atomics: AtomicDeclIR[];
   memos: MemoDeclIR[];
   effects: EffectDeclIR[];
   hosts: HostNodeIR[];
   children?: ChildComponentIR[];
+  providers?: ContextProviderIR[];
   branches?: IfBranchIR[];
   loops?: ForLoopIR[];
   templateOrder?: TemplateOrderItemIR[];
@@ -134,7 +160,10 @@ export interface PropTypeInfo {
 export interface ComponentIR {
   name: string;
   propsParam?: string;
+  /** 1 层解构 props 绑定：localName -> propName，如 function Card({ title, count: c }) */
+  propsDestructured?: Record<string, string>;
   propTypes?: Record<string, PropTypeInfo>;
+  contexts?: ContextUseIR[];
   atomics: AtomicDeclIR[];
   memos: MemoDeclIR[];
   effects: EffectDeclIR[];
@@ -142,6 +171,7 @@ export interface ComponentIR {
   resources?: ResourceDeclIR[];
   hosts: HostNodeIR[];
   children?: ChildComponentIR[];
+  providers?: ContextProviderIR[];
   branches?: IfBranchIR[];
   loops?: ForLoopIR[];
   templateOrder?: TemplateOrderItemIR[];
@@ -152,6 +182,7 @@ export interface ComponentIR {
 export interface ParsedModule {
   filename: string;
   components: ComponentIR[];
+  contexts?: ContextDeclIR[];
   moduleStatements: string[];
   relativeImports: string[];
   relativeImportStatements: Array<{
@@ -170,6 +201,8 @@ export interface CompileProgramOptions {
   extraRuntimeImports?: Iterable<string>;
   /** Transpiled module-level prelude (constants, helpers, non-Levia imports) */
   prelude?: string;
+  /** Compile-time context declarations across the whole program */
+  contexts?: readonly ContextDeclIR[];
 }
 
 export interface ProjectLoader {
