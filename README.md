@@ -1,6 +1,6 @@
 # Levia
 
-Levia (列维) is a compiler that turns your whole app written in declarative TSX into a static in-memory database. By running updates in tight typed-array loops, it unlocks V8 JIT optimization — making it blazing fast with zero GC.
+Levia (列维) is a compiler that turns your entire declarative TSX app into flat typed-array tables — no virtual DOM, no component instances. Reactive updates run as tight loops over contiguous memory, unlocking V8 JIT optimization for raw performance with zero GC overhead.
 
 ## A Quick Look
 
@@ -14,7 +14,15 @@ function Counter() {
   // Reactive dependencies are tracked automatically at compile time.
   const doubled = useMemo<number>(() => count * 2);
 
-  return <button onClick={() => { count.next = count + 1; }}>{doubled}</button>;
+  return (
+    <button
+      onClick={() => {
+        count.next = count + 1;
+      }}
+    >
+      {doubled}
+    </button>
+  );
 }
 
 render(() => Counter(), document.getElementById("app")!);
@@ -22,13 +30,14 @@ render(() => Counter(), document.getElementById("app")!);
 
 Levia feels familiar if you know React Hooks, with a few important differences:
 
-- **Components run once** — No re-renders and no runtime closures.
+- **Components run once** — No re-renders and no stale closures.
 - **`useSource` syntax** — Read `count` directly as a value, and stage updates for the next pass with `count.next = count + 1`.
 - **`useMemo` tracks dependencies automatically** — No dependency array needed; the compiler statically tracks every reactive read inside `useMemo`.
-- **`useEffect` takes an explicit `[deps]` array** — Like React, you pass `[deps]`, and the compiler verifies at compile time that every entry is reactive. As a deliberate trade-off, `useEffect` has no cleanup return — external resources (timers, listeners, WebSockets) are isolated into `useResource(create, dispose)`. Keeping `useEffect` free of untracked lifecycles enables compiler optimizations such as hook fusion and semantics-preserving reordering for higher update throughput.
+- **`useEffect` takes an explicit, non-empty `[deps]` array** — The compiler verifies at compile time that every entry is reactive. `useEffect` intentionally has no cleanup return, avoiding per-update closure allocations and keeping resource lifecycles isolated in `useResource`.
 - **Rules of Hooks still apply** — Hooks must be called unconditionally at the top level of a component, just like React.
-- **Static vs. Reactive Props** — Levia explicitly distinguishes mount-time immutable props from reactive props (`Reactive<T>`). This makes data flow clearer and lets the compiler optimize both: static props become one-time mount locals, while reactive props compile directly into pointers to the upstream data source.
-- **No virtual DOM** — The entire app compiles into a static in-memory database: `useSource` and `useMemo` become table columns, dynamic child components become cross-table pointers, and `useEffect` compiles into database triggers watching their dependency columns.
+- **Static vs. Reactive Props** — Levia distinguishes mount-time immutable props from reactive props (`Reactive<T>`): static props become one-time locals, while reactive props compile to direct upstream pointers.
+- **No virtual DOM** — Your app compiles into flat columnar tables: `useSource` and `useMemo` become typed-array columns, dynamic child components become cross-table pointers, and `useEffect` compiles into reactive triggers watching their dependency columns.
+- **External side effects live in `useResource`** — Timers, listeners, WebSockets, and other managed resources are isolated in `useResource(create, dispose)`, tying setup and cleanup directly to the component lifecycle.
 
 ## Quick Start
 
@@ -54,12 +63,14 @@ export default defineConfig({
 
 ### 3. Configure TypeScript
 
-```json
+```jsonc
 // tsconfig.json
 {
   "compilerOptions": {
-    "jsx": "preserve",
-    "jsxImportSource": "@levia/dom"
-  }
+    "jsx": "react-jsx",
+    "jsxImportSource": "@levia/dom",
+  },
 }
 ```
+
+See [examples/counter](./examples/counter) for a complete runnable project.
