@@ -5,7 +5,7 @@ import {
   type HostAdapter,
   type HostMountInfo,
   type HostTemplateNode,
-} from "levia";
+} from "levia-js";
 
 export type DisposeFn = () => void;
 

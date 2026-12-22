@@ -1,5 +1,5 @@
 import { afterEach } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { compile } from "../parse.ts";
 const dispose: Array<() => void> = [];
 afterEach(() => {
@@ -19,7 +19,7 @@ export function loadCompiled(code: string) {
     (m) => m[1],
   );
   const js = code
-    .replace(/^import (.*) from "levia";/m, "const $1 = rt;")
+    .replace(/^import (.*) from "levia-js";/m, "const $1 = rt;")
     .replace(/export /g, "");
   const mod = new Function("rt", js + "\nreturn {" + names.join(",") + "}")(
     runtime,

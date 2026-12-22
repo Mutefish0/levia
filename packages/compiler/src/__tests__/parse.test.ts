@@ -24,7 +24,7 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
         type bool,
         type f32,
         type i32,
-      } from "levia";
+      } from "levia-js";
 
       type Item = { x: f32 };
 
@@ -103,7 +103,7 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
     expect(() =>
       parseTsxToIR(
         `
-        import { useSource, type i32 } from "levia";
+        import { useSource, type i32 } from "levia-js";
         export function Nested(props: { ok: boolean }) {
           if (props.ok) { const x = useSource<i32>(0); }
           return <host />;
@@ -116,7 +116,7 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
     expect(() =>
       parseTsxToIR(
         `
-        import { type Source, type i32 } from "levia";
+        import { type Source, type i32 } from "levia-js";
         export function BadProp(props: { x: Source<i32> }) {
           return <host />;
         }
@@ -141,7 +141,7 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
     expect(() =>
       parseTsxToIR(
         `
-        import { useSource, useEffect, type i32 } from "levia";
+        import { useSource, useEffect, type i32 } from "levia-js";
         export function BadDep() {
           const x = useSource<i32>(0);
           useEffect(() => {}, [x.next]);
@@ -155,7 +155,7 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
     expect(() =>
       parseTsxToIR(
         `
-        import { useEffect } from "levia";
+        import { useEffect } from "levia-js";
         export function EmptyDep() {
           useEffect(() => {}, []);
           return <host />;

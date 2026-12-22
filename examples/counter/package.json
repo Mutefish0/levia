@@ -8,7 +8,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "levia": "workspace:*",
+    "levia-js": "workspace:*",
     "@levia/dom": "workspace:*"
   },
   "devDependencies": {

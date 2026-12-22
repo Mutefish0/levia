@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { load } from "./compiled-module.ts";
 
 describe("Levia Dependency History (Shared prev Column & Object.is Semantics)", () => {

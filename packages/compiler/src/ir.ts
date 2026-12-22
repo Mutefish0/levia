@@ -1,4 +1,4 @@
-import type { AtomicType } from "levia";
+import type { AtomicType } from "levia-js";
 import type { CompilerBackend } from "./backend.js";
 
 export interface AtomicDeclIR {
@@ -166,7 +166,7 @@ export interface ParsedModule {
 export interface CompileProgramOptions {
   /** Optional pluggable renderer codegen backend (e.g. `dom()` from `@levia/dom/compiler`). Defaults to `createGenericBackend()`. */
   backend?: CompilerBackend;
-  /** Additional non-compile-time imports from "levia" (e.g. flush, runWithMountScope) */
+  /** Additional non-compile-time imports from "levia-js" (e.g. flush, runWithMountScope) */
   extraRuntimeImports?: Iterable<string>;
   /** Transpiled module-level prelude (constants, helpers, non-Levia imports) */
   prelude?: string;

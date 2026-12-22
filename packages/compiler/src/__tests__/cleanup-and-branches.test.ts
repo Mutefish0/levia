@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { compile } from "../parse.ts";
 import { loadSource } from "./compiled-module.ts";
 
@@ -19,7 +19,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
 
     try {
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useResource, type i32 } from "levia";
+        import { useSource, useMemo, useEffect, useResource, type i32 } from "levia-js";
 
         export function Panel(props: { log: (msg: string) => void }) {
           const count = useSource<i32>(0);
@@ -66,7 +66,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
   it("supports typed resource handles, LIFO disposal order, direct fn refs, and null/undefined handles", () => {
     const events: string[] = [];
     const mod = loadSource(`
-      import { useSource, useEffect, useResource, type i32 } from "levia";
+      import { useSource, useEffect, useResource, type i32 } from "levia-js";
 
       export function GlCanvas(props: {
         log: (msg: string) => void;
@@ -140,7 +140,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
   it("disposes <If> branch resources in LIFO order on branch exit", () => {
     const events: string[] = [];
     const mod = loadSource(`
-      import { useSource, useResource, If, type bool } from "levia";
+      import { useSource, useResource, If, type bool } from "levia-js";
 
       function Sub(props: { log: (msg: string) => void }) {
         const a = useResource(() => "A", (res) => props.log("dispose:" + res));
@@ -172,7 +172,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
     expect(() =>
       compile(
         `
-        import { useSource, useResource, type i32 } from "levia";
+        import { useSource, useResource, type i32 } from "levia-js";
         export function BadDirect() {
           const x = useSource<i32>(0);
           useResource(() => 0, () => { x.next = 1; });
@@ -186,7 +186,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
     expect(() =>
       compile(
         `
-        import { useSource, useResource, type i32 } from "levia";
+        import { useSource, useResource, type i32 } from "levia-js";
         export function BadIndirect() {
           const x = useSource<i32>(0);
           function mutate() { x.next = 1; }
@@ -201,7 +201,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
     expect(() =>
       compile(
         `
-        import { useList, useResource, type i32 } from "levia";
+        import { useList, useResource, type i32 } from "levia-js";
         type Item = { v: i32 };
         export function BadListDispose() {
           const items = useList<Item>();
@@ -217,7 +217,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
     expect(() =>
       compile(
         `
-        import { useResource } from "levia";
+        import { useResource } from "levia-js";
         export function BadMutableLet() {
           let rafId = 0;
           useResource(
@@ -237,7 +237,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
     expect(() =>
       compile(
         `
-        import { useResource } from "levia";
+        import { useResource } from "levia-js";
         export function MissingDispose() {
           useResource(() => 1);
           return <host />;
@@ -252,7 +252,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
 describe("Levia Design 3.3: Nested <If> Branch Generational Isolation", () => {
   it("invalidates inner branch callbacks when inner exits OR when outer exits while inner condition stays true", () => {
     const mod = loadSource(`
-      import { useSource, If, type bool, type i32 } from "levia";
+      import { useSource, If, type bool, type i32 } from "levia-js";
 
       export function Nested() {
         const showA = useSource<bool>(true);

@@ -57,7 +57,7 @@
   },
   "peerDependencies": {
     "@levia/compiler": "workspace:^",
-    "levia": "workspace:^"
+    "levia-js": "workspace:^"
   },
   "peerDependenciesMeta": {
     "@levia/compiler": {
@@ -66,7 +66,7 @@
   },
   "devDependencies": {
     "@levia/compiler": "workspace:*",
-    "levia": "workspace:*",
+    "levia-js": "workspace:*",
     "typescript": "^5.7.0"
   }
 }

@@ -7,7 +7,7 @@ import type {
   HostSetPropRequest,
   HostTemplateBlueprint,
 } from "@levia/compiler";
-import type { HostTemplateNode } from "levia";
+import type { HostTemplateNode } from "levia-js";
 
 const VOID_HTML_TAGS = new Set([
   "area", "base", "br", "col", "embed", "hr", "img", "input",

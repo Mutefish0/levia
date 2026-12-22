@@ -6,7 +6,7 @@ describe("@levia/dom/compiler: zero-overhead DOM CompilerBackend", () => {
   it("emits compile-time HTML templates, direct DOM writes, $$click delegation, and zero HostAdapter calls", () => {
     const { code } = compile(
       `
-      import { useList, useSource, List, type i32 } from "levia";
+      import { useList, useSource, List, type i32 } from "levia-js";
 
       type RowItem = { n: i32 };
 
@@ -74,7 +74,7 @@ describe("@levia/dom/compiler: zero-overhead DOM CompilerBackend", () => {
 
     const { code } = compile(
       `
-      import { useList, useSource, List } from "levia";
+      import { useList, useSource, List } from "levia-js";
 
       function Row(props: { label: string }) {
         return (
@@ -141,7 +141,7 @@ describe("@levia/dom/compiler: zero-overhead DOM CompilerBackend", () => {
 
     const { code } = compile(
       `
-      import { useSource } from "levia";
+      import { useSource } from "levia-js";
 
       function Button(props: { id: string; title: string; onClick: () => void }) {
         return <button id={props.id} type="button" onClick={props.onClick}>{props.title}</button>;

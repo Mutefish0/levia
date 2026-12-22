@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { compile } from "../parse.ts";
 import { loadSource } from "./compiled-module.ts";
 
@@ -47,7 +47,7 @@ describe("Levia Design 2.4 & 3.3 & 5.1.5: useList, <List>, Swap Remove & DOM Ord
     expect(() =>
       compile(
         `
-        import { useList, type i32 } from "levia";
+        import { useList, type i32 } from "levia-js";
         export function BadScalar() {
           const xs = useList<i32>();
           return <host />;
@@ -60,7 +60,7 @@ describe("Levia Design 2.4 & 3.3 & 5.1.5: useList, <List>, Swap Remove & DOM Ord
     expect(() =>
       compile(
         `
-        import { useList, type f32 } from "levia";
+        import { useList, type f32 } from "levia-js";
         type HasId = { id: number; x: f32 };
         export function BadHasId() {
           const xs = useList<HasId>();
@@ -74,7 +74,7 @@ describe("Levia Design 2.4 & 3.3 & 5.1.5: useList, <List>, Swap Remove & DOM Ord
     expect(() =>
       compile(
         `
-        import { useList, type i32 } from "levia";
+        import { useList, type i32 } from "levia-js";
         type Item = { v: i32 };
         export function BadInitId() {
           const xs = useList<Item>([{ id: 1 as any, v: 10 }]);
@@ -88,7 +88,7 @@ describe("Levia Design 2.4 & 3.3 & 5.1.5: useList, <List>, Swap Remove & DOM Ord
     expect(() =>
       compile(
         `
-        import { useList, type i32 } from "levia";
+        import { useList, type i32 } from "levia-js";
         type Item = { v: i32 };
         export function BadInitAdd() {
           const xs = useList<Item>();
@@ -108,7 +108,7 @@ describe("Levia Design 2.4 & 3.3 & 5.1.5: useList, <List>, Swap Remove & DOM Ord
 
     try {
       const mod = loadSource(`
-        import { useSource, useList, useResource, List, type i32 } from "levia";
+        import { useSource, useList, useResource, List, type i32 } from "levia-js";
 
         type CardInit = { label: i32 };
 

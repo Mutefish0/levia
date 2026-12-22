@@ -1,5 +1,5 @@
 /** @jsxImportSource @levia/dom */
-import { useMemo, useSource } from "levia";
+import { useMemo, useSource } from "levia-js";
 
 export function Counter() {
   const count = useSource<number>(0);

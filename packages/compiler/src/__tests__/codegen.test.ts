@@ -47,13 +47,13 @@ describe("@levia/compiler: pipeline & loader contracts", () => {
   it("supports compileProjectFromLoader with per-file moduleCache and dependency reporting", () => {
     const files: Record<string, string> = {
       "/src/Child.tsx": `
-        import { type Reactive, type i32 } from "levia";
+        import { type Reactive, type i32 } from "levia-js";
         export function Child(props: { v: Reactive<i32> }) {
           return <host value={props.v} />;
         }
       `,
       "/src/App.tsx": `
-        import { useSource, type i32 } from "levia";
+        import { useSource, type i32 } from "levia-js";
         import { Child } from "./Child.tsx";
         export function App() {
           const n = useSource<i32>(1);
@@ -100,14 +100,14 @@ describe("@levia/compiler: pipeline & loader contracts", () => {
       "/src/shared/math.ts": `export function double(n: number) { return n * 2; }`,
       "/src/shared/types.ts": `export type Seed = { value: number };`,
       "/src/sub/Child.tsx": `
-        import { type Reactive, type i32 } from "levia";
+        import { type Reactive, type i32 } from "levia-js";
         import { double } from "../shared/math.ts";
         export function Child(props: { v: Reactive<i32> }) {
           return <host value={double(props.v)} />;
         }
       `,
       "/src/App.tsx": `
-        import { useSource, type i32 } from "levia";
+        import { useSource, type i32 } from "levia-js";
         import type { Seed } from "./shared/types.ts";
         import { Child } from "./sub/Child.tsx";
         export function App(props: { seed: Seed }) {
@@ -140,7 +140,7 @@ describe("@levia/compiler: pipeline & loader contracts", () => {
 
   it("emits renderer-agnostic HostTemplateNode blueprints and prunes static child ref columns when backend supports templates", () => {
     const src = `
-      import { useSource, type i32 } from "levia";
+      import { useSource, type i32 } from "levia-js";
       export function Card() {
         const count = useSource<i32>(0);
         return (

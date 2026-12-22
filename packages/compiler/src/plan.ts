@@ -1,4 +1,4 @@
-import type { AtomicType } from "levia";
+import type { AtomicType } from "levia-js";
 import type {
   ComponentIR,
   HostGuardIR,

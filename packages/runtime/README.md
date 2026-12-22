@@ -7,7 +7,7 @@ Levia is a compiler that turns your whole app written in declarative TSX into a 
 ## A Quick Look
 
 ```tsx
-import { useMemo, useSource } from "levia";
+import { useMemo, useSource } from "levia-js";
 import { render } from "@levia/dom";
 
 function Counter() {
@@ -27,7 +27,7 @@ render(() => Counter(), document.getElementById("app")!);
 ### 1. Install
 
 ```bash
-npm install levia @levia/dom
+npm install levia-js @levia/dom
 npm install -D @levia/vite-plugin
 ```
 

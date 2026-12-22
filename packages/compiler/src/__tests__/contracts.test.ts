@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { load, loadSource } from "./compiled-module.ts";
 
 describe("Levia Compiler & Runtime Contracts (TSX)", () => {
@@ -43,7 +43,7 @@ describe("Levia Compiler & Runtime Contracts (TSX)", () => {
   it("does not let an early return inside useEffect skip later hooks or entities", () => {
     const logs: string[] = [];
     const mod = loadSource(`
-      import { useSource, useEffect, type i32 } from "levia";
+      import { useSource, useEffect, type i32 } from "levia-js";
 
       export function Multi(props: { tag: string; log: (s: string) => void }) {
         const tick = useSource<i32>(0);
@@ -72,7 +72,7 @@ describe("Levia Compiler & Runtime Contracts (TSX)", () => {
 
   it("preserves module-level constants and helper functions", () => {
     const mod = loadSource(`
-      import { useSource, useMemo, type i32 } from "levia";
+      import { useSource, useMemo, type i32 } from "levia-js";
 
       const FACTOR = 3;
       function scale(n: number) { return n * FACTOR; }

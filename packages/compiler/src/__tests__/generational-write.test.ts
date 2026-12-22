@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { loadSource } from "./compiled-module.ts";
 
 describe("Levia Generational Write Safety", () => {
   it("drops stale callbacks after unmount and slot reuse, while allowing fresh callbacks", () => {
     const mod = loadSource(`
-      import { useSource, type i32 } from "levia";
+      import { useSource, type i32 } from "levia-js";
 
       export function Counter() {
         const count = useSource<i32>(0);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { loadSource } from "./compiled-module.ts";
 
 interface OrderedHost {
@@ -47,7 +47,7 @@ describe("Levia Design 5.1.3 / 5.1.4 / 5.1.5: Nested <List>, Branch-<List>, and 
     const cleanups: string[] = [];
 
     const mod = loadSource(`
-      import { useSource, useEffect, useList, useResource, List, type Reactive, type i32 } from "levia";
+      import { useSource, useEffect, useList, useResource, List, type Reactive, type i32 } from "levia-js";
 
       type GroupInit = { gid: i32 };
       type ChildInit = { cid: i32 };
@@ -160,7 +160,7 @@ describe("Levia Design 5.1.3 / 5.1.4 / 5.1.5: Nested <List>, Branch-<List>, and 
     const events: string[] = [];
 
     const mod = loadSource(`
-      import { useSource, useList, useResource, If, List, type bool, type i32 } from "levia";
+      import { useSource, useList, useResource, If, List, type bool, type i32 } from "levia-js";
 
       type RowInit = { n: i32 };
 
@@ -211,7 +211,7 @@ describe("Levia Design 5.1.3 / 5.1.4 / 5.1.5: Nested <List>, Branch-<List>, and 
     const harness = createOrderedDomHarness();
     try {
       const mod = loadSource(`
-        import { useList, List, type i32 } from "levia";
+        import { useList, List, type i32 } from "levia-js";
 
         type RowInit = { label: i32 };
 

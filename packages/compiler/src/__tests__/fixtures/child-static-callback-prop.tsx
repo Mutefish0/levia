@@ -1,4 +1,4 @@
-import { List, useList, useMemo, useSource, type i32 } from "levia";
+import { List, useList, useMemo, useSource, type i32 } from "levia-js";
 
 type Item = { n: i32 };
 

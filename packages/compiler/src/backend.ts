@@ -1,4 +1,4 @@
-import type { HostTemplateNode } from "levia";
+import type { HostTemplateNode } from "levia-js";
 
 /**
  * Context passed to CompilerBackend hooks during code emission.
@@ -6,7 +6,7 @@ import type { HostTemplateNode } from "levia";
  * its own tree-shakeable runtime helper imports and module-level init statements.
  */
 export interface BackendEmitContext {
-  /** Register named imports from any module specifier (e.g. "levia", "@levia/dom", "@levia/webgpu"). */
+  /** Register named imports from any module specifier (e.g. "levia-js", "@levia/dom", "@levia/webgpu"). */
   addImport(specifier: string, ...names: string[]): void;
   /** Register a module-level initialization statement (deduplicated by exact string). */
   addModuleInit(statement: string): void;
@@ -186,7 +186,7 @@ export function createGenericBackend(options?: { templates?: boolean }): Compile
     },
 
     emitTemplateDecl(ctx, tmpl): string[] {
-      ctx.addImport("levia", "createTemplate");
+      ctx.addImport("levia-js", "createTemplate");
       const out = [
         `const ${tmpl.varName} = createTemplate(${JSON.stringify(tmpl.blueprint)});`,
       ];
@@ -209,7 +209,7 @@ export function createGenericBackend(options?: { templates?: boolean }): Compile
     },
 
     emitInsertHost(ctx, hostExpr, parentExpr, beforeExpr, indent): string[] {
-      ctx.addImport("levia", "insertHost");
+      ctx.addImport("levia-js", "insertHost");
       if (beforeExpr !== undefined) {
         return [`${indent}insertHost(${hostExpr}, ${parentExpr ?? "undefined"}, ${beforeExpr});`];
       }
@@ -220,7 +220,7 @@ export function createGenericBackend(options?: { templates?: boolean }): Compile
     },
 
     emitCreateHost(ctx, req): string[] {
-      ctx.addImport("levia", "createHost");
+      ctx.addImport("levia-js", "createHost");
       const tagArg = req.tag ? JSON.stringify(req.tag) : "undefined";
       const infoParts: string[] = [];
       if (req.parentExpr !== undefined) infoParts.push(`parent: ${req.parentExpr}`);
@@ -235,22 +235,22 @@ export function createGenericBackend(options?: { templates?: boolean }): Compile
     },
 
     emitSetProp(ctx, req): string {
-      ctx.addImport("levia", "setHostProp");
+      ctx.addImport("levia-js", "setHostProp");
       return `setHostProp(${req.hostExpr}, ${JSON.stringify(req.propName)}, ${req.valueExpr});`;
     },
 
     emitRemoveHost(ctx, hostExpr): string {
-      ctx.addImport("levia", "removeHost");
+      ctx.addImport("levia-js", "removeHost");
       return `removeHost(${hostExpr});`;
     },
 
     emitSwapHosts(ctx, hostAExpr, hostBExpr): string {
-      ctx.addImport("levia", "swapHosts");
+      ctx.addImport("levia-js", "swapHosts");
       return `swapHosts(${hostAExpr}, ${hostBExpr});`;
     },
 
     emitClearChildren(ctx, parentExpr): string {
-      ctx.addImport("levia", "clearChildren");
+      ctx.addImport("levia-js", "clearChildren");
       return `clearChildren(${parentExpr});`;
     },
   };

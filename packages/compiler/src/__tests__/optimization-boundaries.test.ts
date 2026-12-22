@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { compile } from "../parse.ts";
 import { loadSource } from "./compiled-module.ts";
 
@@ -11,7 +11,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const logAB: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia";
+        import { useSource, useEffect, type i32 } from "levia-js";
 
         export function MultiDep(props: {
           onA: (v: number) => void;
@@ -86,7 +86,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const localRuns: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type Reactive, type i32 } from "levia";
+        import { useSource, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type RowInit = { tag: i32 };
 
@@ -206,7 +206,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const rowHosts: any[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type i32 } from "levia";
+        import { useSource, useEffect, useList, List, type i32 } from "levia-js";
 
         type CellInit = { idx: i32 };
 
@@ -296,7 +296,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const childRuns: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia";
+        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type ItemInit = { name: i32 };
 
@@ -357,7 +357,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const leafHosts: Record<string, any> = {};
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia";
+        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type GroupInit = { gid: i32 };
         type LeafInit = { lid: i32 };
@@ -485,7 +485,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const itemIds: Record<number, number> = {};
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, useResource, List, type Reactive, type i32 } from "levia";
+        import { useSource, useEffect, useList, useResource, List, type Reactive, type i32 } from "levia-js";
 
         type ItemInit = { code: i32 };
 
@@ -638,7 +638,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const events: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useResource, If, type Reactive, type bool, type i32 } from "levia";
+        import { useSource, useEffect, useResource, If, type Reactive, type bool, type i32 } from "levia-js";
 
         function Inner(props: { count: Reactive<i32>; log: (s: string) => void }) {
           useEffect(() => {
@@ -714,7 +714,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const f64Log: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type f32, type f64 } from "levia";
+        import { useSource, useEffect, type f32, type f64 } from "levia-js";
 
         export function Floats(props: {
           onF32: (s: string) => void;
@@ -794,7 +794,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const logBool: boolean[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i8, type u8, type i32, type u32, type i64, type u64, type bool } from "levia";
+        import { useSource, useEffect, type i8, type u8, type i32, type u32, type i64, type u64, type bool } from "levia-js";
 
         export function Primitives(props: {
           onI8: (v: number) => void;
@@ -927,7 +927,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
         .join("\n");
 
       const source = `
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia";
+        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type RowInit = { k: i32 };
 
@@ -1011,7 +1011,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const trace: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia";
+        import { useSource, useEffect, type i32 } from "levia-js";
 
         export function Cascade(props: { log: (s: string) => void }) {
           const a = useSource<i32>(0);
@@ -1059,7 +1059,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const trace: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia";
+        import { useSource, useEffect, type i32 } from "levia-js";
 
         export function AutoCascade(props: { log: (s: string) => void }) {
           const a = useSource<i32>(0);
@@ -1098,7 +1098,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: number[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia";
+        import { useSource, useEffect, type i32 } from "levia-js";
 
         export function Updater(props: { log: (v: number) => void }) {
           const count = useSource<i32>(1);
@@ -1164,7 +1164,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
 
       try {
         const mod = loadSource(`
-          import { useSource, type i32 } from "levia";
+          import { useSource, type i32 } from "levia-js";
 
           export function PropDiff() {
             const a = useSource<i32>(1);
@@ -1220,7 +1220,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, useResource, If, List, type Reactive, type bool, type i32 } from "levia";
+        import { useSource, useEffect, useList, useResource, If, List, type Reactive, type bool, type i32 } from "levia-js";
 
         type ItemInit = { tag: i32 };
 
@@ -1302,7 +1302,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log2: number[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useResource, type i32 } from "levia";
+        import { useSource, useEffect, useResource, type i32 } from "levia-js";
 
         export function Counter(props: {
           init: i32;
@@ -1372,7 +1372,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const cleaned: number[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, useResource, List, type i32 } from "levia";
+        import { useSource, useEffect, useList, useResource, List, type i32 } from "levia-js";
 
         type RowInit = { val: i32 };
 
@@ -1451,7 +1451,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const childHosts: Record<number, any> = {};
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia";
+        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type NodeInit = { nid: i32 };
 
@@ -1573,7 +1573,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const siblingSeen: number[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia";
+        import { useSource, useEffect, type i32 } from "levia-js";
 
         export function Countdown(props: {
           onStep: (n: number) => void;
@@ -1631,7 +1631,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, If, type Reactive, type bool, type i32 } from "levia";
+        import { useSource, useMemo, useEffect, If, type Reactive, type bool, type i32 } from "levia-js";
 
         function BranchChild(props: { base: Reactive<i32>; log: (s: string) => void }) {
           const own = useSource<i32>(10);
@@ -1695,7 +1695,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useResource, If, type Reactive, type bool, type i32 } from "levia";
+        import { useSource, useMemo, useEffect, useResource, If, type Reactive, type bool, type i32 } from "levia-js";
 
         function SnapshotBadge(props: {
           frozenVal: i32;
@@ -1780,7 +1780,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       expect(() =>
         compile(
           `
-          import { type Source, type i32 } from "levia";
+          import { type Source, type i32 } from "levia-js";
           export function Bad(props: { x: Source<i32> }) {
             return <host x={props.x} />;
           }
@@ -1793,7 +1793,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       expect(() =>
         compile(
           `
-          import { type Reactive } from "levia";
+          import { type Reactive } from "levia-js";
           export function Bad(props: { x: Reactive<object> }) {
             return <host x={props.x} />;
           }
@@ -1806,7 +1806,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       expect(() =>
         compile(
           `
-          import { useSource, type Reactive, type f32, type i32 } from "levia";
+          import { useSource, type Reactive, type f32, type i32 } from "levia-js";
           function Child(props: { v: Reactive<i32> }) {
             return <host v={props.v} />;
           }
@@ -1823,7 +1823,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       expect(() =>
         compile(
           `
-          import { useEffect, type i32 } from "levia";
+          import { useEffect, type i32 } from "levia-js";
           export function BadDep(props: { x: i32 }) {
             useEffect(() => { void props.x; }, [props.x]);
             return <host />;
@@ -1837,7 +1837,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       expect(() =>
         compile(
           `
-          import { useList, List, type Reactive, type f32 } from "levia";
+          import { useList, List, type Reactive, type f32 } from "levia-js";
           type Item = { x: f32 };
           function Child(props: { x: Reactive<f32> }) {
             return <host x={props.x} />;
@@ -1855,7 +1855,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
     it("does not allocate __item_*__prev columns for frozen <List> list fields", () => {
       const { code } = compile(
         `
-        import { useSource, useEffect, useList, List, type Reactive, type f32, type i32 } from "levia";
+        import { useSource, useEffect, useList, List, type Reactive, type f32, type i32 } from "levia-js";
         type PInit = { x: f32; y: f32 };
         function Particle(props: { x: f32; y: f32; tick: Reactive<i32> }) {
           const px = useSource<f32>(props.x);
@@ -1889,7 +1889,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const otherLog: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia";
+        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type RowInit = { k: i32 };
 
@@ -1971,7 +1971,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const coldLog: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia";
+        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type RowInit = { init: i32 };
 
@@ -2048,7 +2048,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const order: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, type i32 } from "levia";
+        import { useSource, useMemo, useEffect, type i32 } from "levia-js";
 
         export function OrderGuard(props: { log: (s: string) => void }) {
           const tick = useSource<i32>(0);
@@ -2107,7 +2107,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const rowSetters = new Map<number, (v: number) => void>();
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useList, List, type i32 } from "levia";
+        import { useSource, useMemo, useEffect, useList, List, type i32 } from "levia-js";
 
         type RowInit = { idx: i32; init: i32 };
 
@@ -2176,7 +2176,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const rowToggle = new Map<number, () => void>();
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useResource, useList, List, If, type Reactive, type i32, type bool } from "levia";
+        import { useSource, useMemo, useEffect, useResource, useList, List, If, type Reactive, type i32, type bool } from "levia-js";
 
         type RowInit = { idx: i32; active: bool };
 
@@ -2271,7 +2271,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useResource, useList, List, type Reactive, type i32 } from "levia";
+        import { useSource, useEffect, useResource, useList, List, type Reactive, type i32 } from "levia-js";
 
         type RowInit = { tag: i32 };
 
@@ -2340,7 +2340,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia";
+        import { useSource, useEffect, type i32 } from "levia-js";
 
         export function Counter(props: { label: string; onLog: (s: string) => void }) {
           const n = useSource<i32>(0);
@@ -2374,7 +2374,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const seen: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type Reactive, type i32 } from "levia";
+        import { useSource, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type RowInit = { tag: i32 };
 
@@ -2457,7 +2457,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
         .join("\n");
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia";
+        import { useSource, useEffect, type i32 } from "levia-js";
         export function Wide36(props: { onLog: (s: string) => void }) {
           ${decls}
           ${effects}
@@ -2511,7 +2511,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       ).join("\n");
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia";
+        import { useSource, useEffect, type i32 } from "levia-js";
         export function WideOrder(props: { log: (s: string) => void }) {
           ${decls}
           // Shared hook placed BEFORE E15 and AFTER nothing -> depends on both c15 and c0
@@ -2565,7 +2565,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       ).join("\n");
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, type i32 } from "levia";
+        import { useSource, useMemo, useEffect, type i32 } from "levia-js";
         export function CascadeWide(props: { log: (s: string) => void }) {
           ${decls}
           ${memos}
@@ -2619,7 +2619,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       ).join("\n");
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type Reactive, type i32 } from "levia";
+        import { useSource, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
         type RowInit = { idx: i32 };
         function WideRow(props: {
           idx: i32;
@@ -2673,7 +2673,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       ).join("\n");
       const wideCode = compile(
         `
-        import { useSource, useEffect, type i32 } from "levia";
+        import { useSource, useEffect, type i32 } from "levia-js";
         export function Wide(props: { sink: { v: number } }) {
           ${wideCols}
           ${wideEffs}
@@ -2685,7 +2685,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
 
       const narrowCode = compile(
         `
-        import { useSource, useEffect, type i32 } from "levia";
+        import { useSource, useEffect, type i32 } from "levia-js";
         export function Narrow(props: { sink: { v: number } }) {
           const a = useSource<i32>(0);
           const b = useSource<i32>(0);
@@ -2710,7 +2710,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const setB = new Map<number, (v: number) => void>();
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type i32 } from "levia";
+        import { useSource, useEffect, useList, List, type i32 } from "levia-js";
         type RowInit = { idx: i32 };
         function Row(props: {
           idx: i32;
@@ -2807,7 +2807,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
 
       try {
         const mod = loadSource(`
-          import { useSource, useMemo, useEffect, useList, List, type i32 } from "levia";
+          import { useSource, useMemo, useEffect, useList, List, type i32 } from "levia-js";
           type RowInit = { idx: i32 };
           function Row(props: {
             idx: i32;
@@ -2878,7 +2878,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const bump = new Map<number, () => void>();
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type i32 } from "levia";
+        import { useSource, useEffect, useList, List, type i32 } from "levia-js";
         type RowInit = { idx: i32 };
         function Row(props: { idx: i32; onLog: (s: string) => void; onCap: (idx: number, fn: () => void) => void }) {
           const v = useSource<i32>(0);
@@ -2925,7 +2925,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const bumpLocal = new Map<number, () => void>();
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type Reactive, type i32 } from "levia";
+        import { useSource, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
         type RowInit = { idx: i32 };
         function Row(props: {
           idx: i32;
@@ -2986,7 +2986,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const setB = new Map<number, (v: number) => void>();
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type i32 } from "levia";
+        import { useSource, useEffect, useList, List, type i32 } from "levia-js";
         type RowInit = { idx: i32 };
         function Row(props: {
           idx: i32;
@@ -3058,7 +3058,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const setLocal = new Map<number, (v: number) => void>();
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia";
+        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
         type RowInit = { idx: i32 };
         function Row(props: {
           idx: i32;

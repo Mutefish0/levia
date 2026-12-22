@@ -1,7 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Levia Vitest Snapshots: Compiled ESM Output & Cross-Module Whole-Program > snapshots a single component with 4-phase scheduler, prev/curr/next columns, and useResource 1`] = `
-"import { createHost, createTable, defineOperator, registerCompact, registerFinalizer, registerRootUnmount, registerRowMutations, registerSink, registerStagingCommit, removeHost, scheduleFlush, setHostProp } from "levia";
+"import { createHost, createTable, defineOperator, registerCompact, registerFinalizer, registerRootUnmount, registerRowMutations, registerSink, registerStagingCommit, removeHost, scheduleFlush, setHostProp } from "levia-js";
 
 export const Counter_Table = createTable({
   __state: "u8",
@@ -307,7 +307,7 @@ export function Counter_dispose() {
 `;
 
 exports[`Levia Vitest Snapshots: Compiled ESM Output & Cross-Module Whole-Program > snapshots cross-module compileProject (App.tsx -> ./Card.tsx + ./Panel.tsx) and executes Card1 -> Panel -> Card2 1`] = `
-"import { createHost, createList, createTable, defineOperator, registerCompact, registerFinalizer, registerRootUnmount, registerRowMutations, registerSink, registerStagingCommit, removeHost, scheduleFlush, setHostProp, swapHosts } from "levia";
+"import { createHost, createList, createTable, defineOperator, registerCompact, registerFinalizer, registerRootUnmount, registerRowMutations, registerSink, registerStagingCommit, removeHost, scheduleFlush, setHostProp, swapHosts } from "levia-js";
 
 export const App_Table = createTable({
   __state: "u8",

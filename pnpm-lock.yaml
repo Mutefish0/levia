@@ -32,7 +32,7 @@ importers:
       '@levia/dom':
         specifier: workspace:*
         version: link:../../packages/dom
-      levia:
+      levia-js:
         specifier: workspace:*
         version: link:../../packages/runtime
     devDependencies:
@@ -48,7 +48,7 @@ importers:
       '@levia/dom':
         specifier: workspace:*
         version: link:../../packages/dom
-      levia:
+      levia-js:
         specifier: workspace:*
         version: link:../../packages/runtime
       react:
@@ -95,7 +95,7 @@ importers:
         specifier: ^5.0.0
         version: 5.9.3
     devDependencies:
-      levia:
+      levia-js:
         specifier: workspace:*
         version: link:../runtime
 
@@ -104,7 +104,7 @@ importers:
       '@levia/compiler':
         specifier: workspace:*
         version: link:../compiler
-      levia:
+      levia-js:
         specifier: workspace:*
         version: link:../runtime
       typescript:
@@ -116,7 +116,7 @@ importers:
       '@levia/compiler':
         specifier: workspace:*
         version: link:../compiler
-      levia:
+      levia-js:
         specifier: workspace:*
         version: link:../runtime
 

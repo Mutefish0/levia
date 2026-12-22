@@ -8,7 +8,7 @@ import {
   useList,
   type Reactive,
   type f32,
-} from "levia";
+} from "levia-js";
 import type { ParticleInit } from "../types.ts";
 
 type ParticleItem = {

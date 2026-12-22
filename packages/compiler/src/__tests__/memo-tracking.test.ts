@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { compile } from "../parse.ts";
 import { loadSource } from "./compiled-module.ts";
 
 describe("Levia Design 4.2.1: Memo Semantic Dependency Tracking", () => {
   it("tracks dependencies across multi-level helper function call chains", () => {
     const mod = loadSource(`
-      import { useSource, useMemo, type i32 } from "levia";
+      import { useSource, useMemo, type i32 } from "levia-js";
 
       export function Calc() {
         const a = useSource<i32>(1);
@@ -44,7 +44,7 @@ describe("Levia Design 4.2.1: Memo Semantic Dependency Tracking", () => {
   it("respects lexical shadowing in helper functions and deduplicates repeated reads", () => {
     let runs = 0;
     const mod = loadSource(`
-      import { useSource, useMemo, type i32 } from "levia";
+      import { useSource, useMemo, type i32 } from "levia-js";
 
       export function Shadow(props: { onRun: () => void }) {
         const a = useSource<i32>(1);
@@ -90,7 +90,7 @@ describe("Levia Design 4.2.1: Memo Semantic Dependency Tracking", () => {
   it("stops dependency tracking at upstream Memo result: skips downstream recompute when Memo value is unchanged", () => {
     let downstreamRuns = 0;
     const mod = loadSource(`
-      import { useSource, useMemo, type i32 } from "levia";
+      import { useSource, useMemo, type i32 } from "levia-js";
 
       export function Chain(props: { onDownstream: () => void }) {
         const n = useSource<i32>(2);
@@ -123,7 +123,7 @@ describe("Levia Design 4.2.1: Memo Semantic Dependency Tracking", () => {
 
   it("rejects indirect .next read/write or .update inside helper functions called by useMemo", () => {
     const indirectWrite = `
-      import { useSource, useMemo, type i32 } from "levia";
+      import { useSource, useMemo, type i32 } from "levia-js";
 
       export function BadWrite() {
         const a = useSource<i32>(1);
@@ -138,7 +138,7 @@ describe("Levia Design 4.2.1: Memo Semantic Dependency Tracking", () => {
     expect(() => compile(indirectWrite, "BadWrite.tsrx")).toThrow(/\.next|useMemo/);
 
     const indirectUpdate = `
-      import { useSource, useMemo, type i32 } from "levia";
+      import { useSource, useMemo, type i32 } from "levia-js";
 
       export function BadUpdate() {
         const a = useSource<i32>(1);
@@ -155,7 +155,7 @@ describe("Levia Design 4.2.1: Memo Semantic Dependency Tracking", () => {
 
   it("rejects 2-argument useMemo(fn, deps)", () => {
     const legacyMemo = `
-      import { useSource, useMemo, type i32 } from "levia";
+      import { useSource, useMemo, type i32 } from "levia-js";
 
       export function OldMemo() {
         const a = useSource<i32>(1);

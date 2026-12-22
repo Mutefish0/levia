@@ -1,4 +1,4 @@
-import type { AtomicType } from "levia";
+import type { AtomicType } from "levia-js";
 import { isAtomicExpression, parseTsxModule } from "./ast.js";
 import type {
   AtomicDeclIR,
@@ -1294,7 +1294,7 @@ export function parseModule(source: string, filename: string): ParsedModule {
 
     if (stmt.type === "ImportDeclaration") {
       const spec = stmt.source?.value;
-      if (spec === "levia") {
+      if (spec === "levia-js") {
         for (const s of stmt.specifiers ?? []) {
           if (
             s.type === "ImportSpecifier" &&

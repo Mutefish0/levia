@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { loadSource } from "./compiled-module.ts";
 
 describe("Levia 4-Phase Scheduler & Single-Component New Semantics", () => {
   it("Design 2.3.1: Effect staging y.next = 10 leaves current round Host at y=9 and shows 10 on next round", () => {
     const logs: Array<[string, number]> = [];
     const mod = loadSource(`
-      import { useSource, useEffect, type i32 } from "levia";
+      import { useSource, useEffect, type i32 } from "levia-js";
 
       export function Demo(props: { log: (k: string, v: number) => void }) {
         const x = useSource<i32>(0);
@@ -55,7 +55,7 @@ describe("Levia 4-Phase Scheduler & Single-Component New Semantics", () => {
 
   it("Design 4.3: Memos before and after an Effect see the exact same committed a in round N, both recompute in round N+1", () => {
     const mod = loadSource(`
-      import { useSource, useMemo, useEffect, type i32 } from "levia";
+      import { useSource, useMemo, useEffect, type i32 } from "levia-js";
 
       export function Consistent() {
         const a = useSource<i32>(0);
@@ -94,7 +94,7 @@ describe("Levia 4-Phase Scheduler & Single-Component New Semantics", () => {
   it("Design 4.4: Mount Effect staging x.next = 1 commits Host 0 on mount and 1 on next round without double update", () => {
     const effectRuns: number[] = [];
     const mod = loadSource(`
-      import { useSource, useEffect, type i32 } from "levia";
+      import { useSource, useEffect, type i32 } from "levia-js";
 
       export function Child(props: { onRun: (v: number) => void }) {
         const x = useSource<i32>(0);
@@ -126,7 +126,7 @@ describe("Levia 4-Phase Scheduler & Single-Component New Semantics", () => {
   it("Design 4.1: init interleaves plain statements, atomics, memos, and effects in source order", () => {
     const trace: number[] = [];
     const mod = loadSource(`
-      import { useSource, useMemo, useEffect, type i32 } from "levia";
+      import { useSource, useMemo, useEffect, type i32 } from "levia-js";
 
       export function Counter(props: { start: number; log: (n: number) => void }) {
         const x = useSource<i32>(props.start);
@@ -148,7 +148,7 @@ describe("Levia 4-Phase Scheduler & Single-Component New Semantics", () => {
   it("Design 2.3 & 3.2: no-op staging (0 -> 1 -> 0) and non-mutated rounds do not re-trigger Hooks", () => {
     let runs = 0;
     const mod = loadSource(`
-      import { useSource, useEffect, type i32 } from "levia";
+      import { useSource, useEffect, type i32 } from "levia-js";
 
       export function NoOp(props: { onRun: () => void }) {
         const a = useSource<i32>(0);
@@ -191,7 +191,7 @@ describe("Levia 4-Phase Scheduler & Single-Component New Semantics", () => {
 
   it("Design 3.1: allocates prev column only for subscribed states", () => {
     const mod = loadSource(`
-      import { useSource, useMemo, type i32 } from "levia";
+      import { useSource, useMemo, type i32 } from "levia-js";
 
       export function Columns() {
         const used = useSource<i32>(1);
@@ -209,7 +209,7 @@ describe("Levia 4-Phase Scheduler & Single-Component New Semantics", () => {
 
   it("Design 7.1: x.update(fn) accumulates multiple writes in the same round", () => {
     const mod = loadSource(`
-      import { useSource, type i32 } from "levia";
+      import { useSource, type i32 } from "levia-js";
 
       export function Acc() {
         const x = useSource<i32>(0);

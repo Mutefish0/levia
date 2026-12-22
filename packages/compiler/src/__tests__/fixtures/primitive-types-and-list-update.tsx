@@ -5,7 +5,7 @@ import {
   useMemo,
   useSource,
   type Reactive,
-} from "levia";
+} from "levia-js";
 
 type RowItem = { rowId: number; label: string };
 

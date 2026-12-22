@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { loadSource } from "./compiled-module.ts";
 
 describe("Levia Integration: TSX <If> 0..1 Flattening & 4-Phase Execution", () => {
@@ -13,7 +13,7 @@ describe("Levia Integration: TSX <If> 0..1 Flattening & 4-Phase Execution", () =
         type bool,
         type f32,
         type i32,
-      } from "levia";
+      } from "levia-js";
 
       export function Actor(props: { initHp: number; initX: number }) {
         const hp = useSource<i32>(props.initHp);

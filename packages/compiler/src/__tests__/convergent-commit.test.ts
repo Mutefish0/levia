@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { loadSource } from "./compiled-module.ts";
 
 describe("Levia Convergent Commit: Multi-Pass Microtask Convergence & Deduplicated Host Commit", () => {
@@ -27,7 +27,7 @@ describe("Levia Convergent Commit: Multi-Pass Microtask Convergence & Deduplicat
 
     try {
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia";
+        import { useSource, useEffect, type i32 } from "levia-js";
 
         export function CascadeHost() {
           const a = useSource<i32>(0);
@@ -104,7 +104,7 @@ describe("Levia Convergent Commit: Multi-Pass Microtask Convergence & Deduplicat
 
     try {
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia";
+        import { useSource, useEffect, type i32 } from "levia-js";
 
         export function Pulse() {
           const v = useSource<i32>(1);
@@ -147,7 +147,7 @@ describe("Levia Convergent Commit: Multi-Pass Microtask Convergence & Deduplicat
 
     try {
       const mod = loadSource(`
-        import { useSource, type i32 } from "levia";
+        import { useSource, type i32 } from "levia-js";
 
         export function SumHost() {
           const a = useSource<i32>(1);
@@ -206,7 +206,7 @@ describe("Levia Convergent Commit: Multi-Pass Microtask Convergence & Deduplicat
 
     try {
       const mod = loadSource(`
-        import { useSource, useEffect, useResource, If, type bool, type i32 } from "levia";
+        import { useSource, useEffect, useResource, If, type bool, type i32 } from "levia-js";
 
         function Branch(props: { log: (s: string) => void; onBumpVal: () => void }) {
           useResource(() => {}, () => props.log("cleanup:branch"));
@@ -290,7 +290,7 @@ describe("Levia Convergent Commit: Multi-Pass Microtask Convergence & Deduplicat
 
     try {
       const mod = loadSource(`
-        import { useSource, useEffect, useResource, If, type bool, type i32 } from "levia";
+        import { useSource, useEffect, useResource, If, type bool, type i32 } from "levia-js";
 
         function Inner(props: { log: (s: string) => void; onInc: () => void }) {
           const local = useSource<i32>(10);
@@ -385,7 +385,7 @@ describe("Levia Convergent Commit: Multi-Pass Microtask Convergence & Deduplicat
 
     try {
       const mod = loadSource(`
-        import { useSource, useEffect, useList, useResource, List, type Reactive, type i32 } from "levia";
+        import { useSource, useEffect, useList, useResource, List, type Reactive, type i32 } from "levia-js";
 
         type Item = { v: i32 };
 
@@ -463,7 +463,7 @@ describe("Levia Convergent Commit: Multi-Pass Microtask Convergence & Deduplicat
 
     try {
       const mod = loadSource(`
-        import { useSource, type i32 } from "levia";
+        import { useSource, type i32 } from "levia-js";
         export function WideHost() {
           ${decls}
           return <host ${bindings} ${setters} />;
@@ -518,7 +518,7 @@ describe("Levia Convergent Commit: Multi-Pass Microtask Convergence & Deduplicat
 
     try {
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia";
+        import { useSource, useEffect, type i32 } from "levia-js";
 
         export function AsyncCascade() {
           const a = useSource<i32>(0);
@@ -544,7 +544,7 @@ describe("Levia Convergent Commit: Multi-Pass Microtask Convergence & Deduplicat
 
     // Infinite loop guard
     const inf = loadSource(`
-      import { useSource, useEffect, type i32 } from "levia";
+      import { useSource, useEffect, type i32 } from "levia-js";
       export function Inf() {
         const x = useSource<i32>(0);
         useEffect(() => {

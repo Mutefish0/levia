@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { loadSource } from "./compiled-module.ts";
 
 describe("Levia Integration: <List> + useList + ParticleSwarm Physics (Design 2.4)", () => {
@@ -13,7 +13,7 @@ describe("Levia Integration: <List> + useList + ParticleSwarm Physics (Design 2.
         type Reactive,
         type f32,
         type i32,
-      } from "levia";
+      } from "levia-js";
 
       type ParticleInit = { x: f32; y: f32 };
 

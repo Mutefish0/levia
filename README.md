@@ -5,7 +5,7 @@ Levia (列维) is a compiler that turns your whole app written in declarative TS
 ## A Quick Look
 
 ```tsx
-import { useMemo, useSource } from "levia";
+import { useMemo, useSource } from "levia-js";
 import { render } from "@levia/dom";
 
 function Counter() {
@@ -35,7 +35,7 @@ Levia feels familiar if you know React Hooks, with a few important differences:
 ### 1. Install
 
 ```bash
-npm install levia @levia/dom
+npm install levia-js @levia/dom
 npm install -D @levia/vite-plugin
 ```
 

@@ -1,5 +1,5 @@
 {
-  "name": "levia",
+  "name": "levia-js",
   "version": "0.1.0",
   "description": "Reactive TSX. Raw performance. The compiler handles the rest. Zero-GC columnar runtime and reactive primitives for Levia.",
   "license": "MIT",

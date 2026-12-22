@@ -23,7 +23,7 @@ export class CodeEmitter {
   }
 
   addRuntimeImport(...names: string[]): void {
-    this.addImport("levia", ...names);
+    this.addImport("levia-js", ...names);
   }
 
   addModuleInit(statement: string): void {
@@ -54,10 +54,10 @@ export class CodeEmitter {
   toCode(): string {
     const sections: string[] = [];
     const importLines: string[] = [];
-    // Emit "levia" first for deterministic, readable output, then other specifiers sorted.
+    // Emit "levia-js" first for deterministic, readable output, then other specifiers sorted.
     const specs = [...this.importsBySpec.keys()].sort((a, b) => {
-      if (a === "levia") return -1;
-      if (b === "levia") return 1;
+      if (a === "levia-js") return -1;
+      if (b === "levia-js") return 1;
       return a.localeCompare(b);
     });
     for (const spec of specs) {

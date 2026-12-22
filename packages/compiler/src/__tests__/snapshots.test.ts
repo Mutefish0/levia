@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { compile, compileProject } from "../parse.ts";
 import { loadCompiled } from "./compiled-module.ts";
 
@@ -7,7 +7,7 @@ describe("Levia Vitest Snapshots: Compiled ESM Output & Cross-Module Whole-Progr
   it("snapshots a single component with 4-phase scheduler, prev/curr/next columns, and useResource", () => {
     const { code } = compile(
       `
-      import { useSource, useMemo, useEffect, useResource, type i32 } from "levia";
+      import { useSource, useMemo, useEffect, useResource, type i32 } from "levia-js";
 
       export function Counter(props: { onLog: (v: number) => void }) {
         const count = useSource<i32>(0);
@@ -58,7 +58,7 @@ describe("Levia Vitest Snapshots: Compiled ESM Output & Cross-Module Whole-Progr
   it("snapshots cross-module compileProject (App.tsx -> ./Card.tsx + ./Panel.tsx) and executes Card1 -> Panel -> Card2", () => {
     const files: Record<string, string> = {
       "src/Card.tsx": `
-        import { useEffect, useResource, type Reactive, type i32 } from "levia";
+        import { useEffect, useResource, type Reactive, type i32 } from "levia-js";
 
         export function Card(props: {
           tag: i32;
@@ -78,7 +78,7 @@ describe("Levia Vitest Snapshots: Compiled ESM Output & Cross-Module Whole-Progr
         }
       `,
       "src/Panel.tsx": `
-        import { useEffect, useResource, type Reactive, type i32 } from "levia";
+        import { useEffect, useResource, type Reactive, type i32 } from "levia-js";
 
         export function Panel(props: { tick: Reactive<i32>; log: (s: string) => void }) {
           useResource(
@@ -94,7 +94,7 @@ describe("Levia Vitest Snapshots: Compiled ESM Output & Cross-Module Whole-Progr
         }
       `,
       "src/App.tsx": `
-        import { useSource, useList, List, type i32 } from "levia";
+        import { useSource, useList, List, type i32 } from "levia-js";
         import { Card } from "./Card";
         import { Panel } from "./Panel";
 

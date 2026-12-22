@@ -35,7 +35,7 @@ export default defineConfig({
   ],
   resolve: {
     alias: {
-      "levia": path.resolve(
+      "levia-js": path.resolve(
         __dirname,
         "../../packages/runtime/src/index.ts",
       ),

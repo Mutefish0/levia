@@ -46,7 +46,7 @@
     "typescript": "^5.0.0"
   },
   "devDependencies": {
-    "levia": "workspace:*"
+    "levia-js": "workspace:*"
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",

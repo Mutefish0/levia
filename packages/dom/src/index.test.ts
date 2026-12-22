@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import * as runtime from "levia";
+import * as runtime from "levia-js";
 import { compile } from "../../compiler/src/parse.ts";
 import { renderWithAdapter as render, createDomAdapter, type RenderOptions } from "./index.ts";
 
@@ -121,7 +121,7 @@ function compileAndLoad(source: string) {
     (m) => m[1],
   );
   const js = code
-    .replace(/^import (.*) from "levia";/m, "const $1 = rt;")
+    .replace(/^import (.*) from "levia-js";/m, "const $1 = rt;")
     .replace(/export /g, "");
   return new Function("rt", js + "\nreturn {" + names.join(",") + "}")(runtime);
 }
@@ -133,7 +133,7 @@ describe("@levia/dom: SolidJS-style render() API", () => {
     const events: string[] = [];
 
     const mod = compileAndLoad(`
-      import { useSource, useMemo, useResource, type i32 } from "levia";
+      import { useSource, useMemo, useResource, type i32 } from "levia-js";
 
       export function Counter(props: { onLog: (s: string) => void }) {
         const count = useSource<i32>(0);
@@ -196,7 +196,7 @@ describe("@levia/dom: SolidJS-style render() API", () => {
     const container = new MockElement("div");
 
     const mod = compileAndLoad(`
-      import { useList, List, type i32 } from "levia";
+      import { useList, List, type i32 } from "levia-js";
 
       type RowInit = { label: i32 };
 
@@ -285,7 +285,7 @@ describe("@levia/dom: SolidJS-style render() API", () => {
     const container = new MockElement("div");
 
     const mod = compileAndLoad(`
-      import { useSource, If, type bool } from "levia";
+      import { useSource, If, type bool } from "levia-js";
 
       export function ToggleApp() {
         const show = useSource<bool>(true);
@@ -348,7 +348,7 @@ describe("@levia/dom: SolidJS-style render() API", () => {
     const container = new MockElement("main");
 
     const mod = compileAndLoad(`
-      import { useSource, type i32 } from "levia";
+      import { useSource, type i32 } from "levia-js";
 
       export function Card() {
         const count = useSource<i32>(0);
@@ -405,7 +405,7 @@ describe("@levia/dom: SolidJS-style render() API", () => {
     const container = new MockElement("section");
 
     const mod = compileAndLoad(`
-      import { useSource, useMemo, type i32 } from "levia";
+      import { useSource, useMemo, type i32 } from "levia-js";
 
       export function Counter() {
         const count = useSource<i32>(0);
@@ -466,7 +466,7 @@ describe("@levia/dom: SolidJS-style render() API", () => {
     const container = new MockElement("main");
 
     const mod = compileAndLoad(`
-      import { useList, List, type i32 } from "levia";
+      import { useList, List, type i32 } from "levia-js";
 
       type RowItem = { n: i32 };
 
@@ -537,7 +537,7 @@ describe("@levia/dom: SolidJS-style render() API", () => {
     const container = new MockElement("main");
 
     const mod = compileAndLoad(`
-      import { useList, List, type i32 } from "levia";
+      import { useList, List, type i32 } from "levia-js";
 
       type RowItem = { n: i32 };
 

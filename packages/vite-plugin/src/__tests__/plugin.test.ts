@@ -48,7 +48,7 @@ describe("@levia/vite-plugin", () => {
   it("compiles a single Levia TSX component", () => {
     const dir = createTempProject({
       "App.tsx": `
-        import { useAtom } from "levia";
+        import { useAtom } from "levia-js";
         export function App() {
           const count = useAtom(0);
           return <div data-count={count.value} />;
@@ -64,7 +64,7 @@ describe("@levia/vite-plugin", () => {
     expect(res).not.toBeNull();
     expect(typeof res).toBe("object");
     const output = (res as { code: string; map: null }).code;
-    expect(output).toContain("levia");
+    expect(output).toContain("levia-js");
     expect(output).toContain("export function App(");
     expect((res as { map: null }).map).toBeNull();
   });
@@ -99,7 +99,7 @@ describe("@levia/vite-plugin", () => {
 
   it("respects include and exclude filter patterns (RegExp and glob)", () => {
     const source = `
-      import { useAtom } from "levia";
+      import { useAtom } from "levia-js";
       export function App() {
         const count = useAtom(0);
         return <div data-count={count.value} />;
@@ -130,7 +130,7 @@ describe("@levia/vite-plugin", () => {
         }
       `,
       "App.tsx": `
-        import { useAtom } from "levia";
+        import { useAtom } from "levia-js";
         import { Badge } from "./components/Badge";
         export function App() {
           const n = useAtom(1);
@@ -175,7 +175,7 @@ describe("@levia/vite-plugin", () => {
         }
       `,
       "App.tsx": `
-        import { useAtom } from "levia";
+        import { useAtom } from "levia-js";
         import { Child } from "./Child";
         export function App() {
           const v = useAtom(1);
@@ -260,6 +260,6 @@ describe("@levia/vite-plugin", () => {
     expect(resolveLeviaImport(entry, "./helper")).toBe(
       path.join(dir, "helper.ts").replace(/\\/g, "/"),
     );
-    expect(resolveLeviaImport(entry, "levia")).toBeNull();
+    expect(resolveLeviaImport(entry, "levia-js")).toBeNull();
   });
 });
