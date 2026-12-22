@@ -102,8 +102,14 @@ function serializeBlueprintToHtml(
     return `<${node.tag}${attrsHtml}>${escapeHtmlText(staticText)}</${node.tag}>`;
   }
   let innerHtml = "";
+  let domChildIdx = 0;
   for (let i = 0; i < children.length; i++) {
-    innerHtml += serializeBlueprintToHtml(children[i], [...path, i], slotPaths);
+    if (i > 0 && children[i - 1].tag === "#text" && children[i].tag === "#text") {
+      innerHtml += "<!>";
+      domChildIdx++;
+    }
+    innerHtml += serializeBlueprintToHtml(children[i], [...path, domChildIdx], slotPaths);
+    domChildIdx++;
   }
   return `<${node.tag}${attrsHtml}>${innerHtml}</${node.tag}>`;
 }

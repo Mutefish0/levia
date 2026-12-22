@@ -377,4 +377,129 @@ describe("Levia Compile-Time Context API (createContext / Provider / useContext)
       `),
     ).toThrow(/1-level object type argument/);
   });
+
+  it("rewrites useEffect early return to zero-closure labeled block across mount, update, loops, try/finally, return expr, nested fns, and <List>", () => {
+    const src = `
+      import { useSource, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+
+      type Item = { idTag: i32 };
+
+      function Row({ tag, tick, onLog }: { tag: i32; tick: Reactive<i32>; onLog: (s: string) => void }) {
+        // 1. Simple early return + nested function return (nested return must stay untouched)
+        useEffect(() => {
+          const calc = (n: number) => {
+            if (n < 0) return 0;
+            return n * 10;
+          };
+          if (tick === 0) return;
+          if (tag === 1 && tick === 1) return onLog("expr-ret:" + calc(tag)) as any;
+          onLog("row:" + tag + ":" + calc(tick));
+        }, [tick]);
+
+        // 2. Early return inside nested for-loop & try/finally & if/else
+        useEffect(() => {
+          try {
+            for (let i = 0; i < 3; i++) {
+              if (tick === 0 && i === 1) return;
+            }
+            if (tick === 1) return onLog("if-ret:" + tag) as any;
+            else onLog("else:" + tag + ":" + tick);
+          } finally {
+            onLog("fin:" + tag + ":" + tick);
+          }
+        }, [tick]);
+
+        return <host tag={tag} />;
+      }
+
+      export function App(props: { onLog: (s: string) => void }) {
+        const tick = useSource<i32>(0);
+        const rows = useList<Item>([{ idTag: 1 }, { idTag: 2 }]);
+        return (
+          <>
+            <host val={tick} onTick={() => { tick.next = tick + 1; }} />
+            <List of={rows}>
+              {(r) => <Row tag={r.idTag} tick={tick} onLog={props.onLog} />}
+            </List>
+          </>
+        );
+      }
+    `;
+
+    // Verify zero IIFE closure wrapper is emitted for early returns; labeled block is used instead
+    const { code } = compile(src);
+    expect(code).toContain("__eff: {");
+    expect(code).toContain("break __eff;");
+    expect(code).not.toContain("})();");
+
+    const log: string[] = [];
+    const mod = loadSource(src);
+    const host = mod.App({ onLog: (s: string) => log.push(s) });
+
+    // Mount (tick = 0):
+    // - Effect 1 returns early for both rows (no log)
+    // - Effect 2 breaks out of inner for-loop & executes finally for both rows
+    expect(log).toEqual(["fin:1:0", "fin:2:0"]);
+    log.length = 0;
+
+    // tick = 1 (M2 fuses both [tick] effects into one row loop: row 1 eff1+eff2, then row 2 eff1+eff2):
+    // - Row 1: eff1 hits `return onLog("expr-ret:10")` (does NOT skip eff2!), eff2 hits `return onLog("if-ret:1")` + finally
+    // - Row 2: eff1 logs "row:2:10", eff2 hits `return onLog("if-ret:2")` + finally
+    host.props.onTick();
+    runtime.flush();
+    expect(log).toEqual([
+      "expr-ret:10",
+      "if-ret:1",
+      "fin:1:1",
+      "row:2:10",
+      "if-ret:2",
+      "fin:2:1",
+    ]);
+    log.length = 0;
+
+    // tick = 2:
+    host.props.onTick();
+    runtime.flush();
+    expect(log).toEqual([
+      "row:1:20",
+      "else:1:2",
+      "fin:1:2",
+      "row:2:20",
+      "else:2:2",
+      "fin:2:2",
+    ]);
+  });
+
+  it("avoids label collision when user code already defines __eff: and handles return object literal", () => {
+    const src = `
+      import { useSource, useEffect, type i32 } from "levia-js";
+
+      export function App(props: { onLog: (s: string) => void }) {
+        const n = useSource<i32>(0);
+        useEffect(() => {
+          __eff: {
+            if (n === 1) break __eff;
+            if (n === 0) return { a: 1 } as any;
+          }
+          props.onLog("after:" + n);
+        }, [n]);
+        return <host onInc={() => { n.next = n + 1; }} />;
+      }
+    `;
+
+    const { code } = compile(src);
+    expect(code).toContain("__eff1: {");
+    expect(code).toContain("break __eff1;");
+
+    const log: string[] = [];
+    const mod = loadSource(src);
+    const host = mod.App({ onLog: (s: string) => log.push(s) });
+    // n = 0: returned { a: 1 } early from outer effect, did NOT log "after:0"
+    expect(log).toEqual([]);
+
+    // n = 1: broke inner __eff:, continued to log "after:1"
+    host.props.onInc();
+    runtime.flush();
+    expect(log).toEqual(["after:1"]);
+  });
 });

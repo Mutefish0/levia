@@ -261,4 +261,99 @@ describe("Levia Design 5.1.3 / 5.1.4 / 5.1.5: Nested <List>, Branch-<List>, and 
       harness.restore();
     }
   });
+
+  it("Nested <List> inside a Fragment inherits grandparent host container and sibling anchor", () => {
+    const records: Array<{ tag: string; parent: any; before: any; props: Record<string, any> }> = [];
+    const prevAdapter = runtime.setHostAdapter({
+      createHost(tag, opts) {
+        const rec = {
+          tag,
+          parent: opts?.parent,
+          before: opts?.before,
+          props: {} as Record<string, any>,
+        };
+        records.push(rec);
+        return rec;
+      },
+      setHostProp(h: any, k: string, v: any) {
+        h.props[k] = v;
+      },
+      removeHost(h: any) {
+        h.removed = true;
+      },
+      swapHosts() {},
+      insertBefore() {},
+    });
+
+    try {
+      const mod = loadSource(`
+        import { useList, List, type i32 } from "levia-js";
+
+        type SparkInit = { idx: i32 };
+        type ShipInit = { shipId: i32 };
+
+        function Spark(props: { idx: i32 }) {
+          return <div kind="spark" idx={props.idx} />;
+        }
+
+        function Ship(props: { shipId: i32 }) {
+          const sparks = useList<SparkInit>([{ idx: 1 }, { idx: 2 }]);
+          return (
+            <>
+              <List of={sparks}>
+                {(sp) => <Spark idx={sp.idx} />}
+              </List>
+              <div kind="ship" shipId={props.shipId} />
+            </>
+          );
+        }
+
+        export function App() {
+          const ships = useList<ShipInit>([{ shipId: 10 }, { shipId: 20 }]);
+          return (
+            <div kind="outer">
+              <div kind="stage" onAddShip={(shipId: number) => ships.add({ shipId })}>
+                <List of={ships}>
+                  {(s) => <Ship shipId={s.shipId} />}
+                </List>
+              </div>
+            </div>
+          );
+        }
+      `);
+
+      mod.App();
+      runtime.flush();
+
+      const stage = records.find((r) => r.props.kind === "stage");
+      const ships = records.filter((r) => r.props.kind === "ship");
+      const sparks = records.filter((r) => r.props.kind === "spark");
+
+      expect(stage).toBeDefined();
+      expect(ships).toHaveLength(2);
+      expect(sparks).toHaveLength(4);
+
+      // Every ship must be mounted inside stage
+      for (const ship of ships) {
+        expect(ship.parent).toBe(stage);
+      }
+
+      // Every spark must ALSO be mounted inside stage (grandparent host), NOT root (undefined)!
+      for (const spark of sparks) {
+        expect(spark.parent).toBe(stage);
+      }
+
+      // Dynamically adding a new ship mounts its sparks inside stage too
+      stage!.props.onAddShip(30);
+      runtime.flush();
+
+      const sparksAfter = records.filter((r) => r.props.kind === "spark");
+      expect(sparksAfter).toHaveLength(6);
+      for (const spark of sparksAfter) {
+        expect(spark.parent).toBe(stage);
+      }
+    } finally {
+      runtime.setHostAdapter(prevAdapter);
+    }
+  });
 });

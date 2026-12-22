@@ -3,108 +3,291 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Levia vs React vs Solid — Canvas 2D Particle Benchmark</title>
+    <title>Levia vs Solid.js vs React 19 (Compiler) — Gravity Swarm Benchmark</title>
     <style>
       * {
         box-sizing: border-box;
       }
       body {
         margin: 0;
-        padding: 20px;
-        background: #0d1117;
+        padding: 20px 24px;
+        min-height: 100vh;
+        background: #070a10;
         color: #e6edf3;
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+      .shell {
+        width: 880px;
+        max-width: 100%;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        margin-bottom: 14px;
+      }
+      header h1 {
+        margin: 0;
+        font-size: 18px;
+        letter-spacing: -0.02em;
+      }
+      header .subtitle {
+        font-size: 12px;
+        color: #8b949e;
       }
       .bar {
         display: flex;
         flex-wrap: wrap;
-        gap: 12px;
+        gap: 14px;
         align-items: center;
-        margin-bottom: 14px;
+        margin-bottom: 12px;
       }
       .group {
         display: flex;
         gap: 6px;
         align-items: center;
+        font-size: 12px;
+        color: #8b949e;
       }
-      button {
-        background: #21262d;
+      @keyframes orbit-glow {
+        from {
+          transform: translate(-50%, -50%) rotate(0deg);
+        }
+        to {
+          transform: translate(-50%, -50%) rotate(360deg);
+        }
+      }
+      button,
+      .indicator {
+        position: relative;
+        overflow: hidden;
+        background: #161b22;
         color: #c9d1d9;
         border: 1px solid #30363d;
         border-radius: 6px;
-        padding: 6px 12px;
-        cursor: pointer;
+        padding: 6px 11px;
+        user-select: none;
         font-family: inherit;
-        font-size: 13px;
+        font-size: 12px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        z-index: 0;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: #58a6ff;
       }
       button.active {
         background: #238636;
         border-color: #2ea043;
         color: #fff;
+        font-weight: 600;
+      }
+      button.field-btn.active,
+      .indicator.active {
+        background: #161b22;
+        border-color: transparent;
+        color: #fff;
+        font-weight: 600;
+      }
+      button.field-btn.active::before,
+      .indicator.active::before {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 220px;
+        height: 220px;
+        background: conic-gradient(
+          from 0deg,
+          transparent 0deg 250deg,
+          #3fb950 310deg,
+          #a5f3fc 350deg,
+          transparent 360deg
+        );
+        animation: orbit-glow 1.8s linear infinite;
+        z-index: -2;
+      }
+      .indicator.active::before {
+        background: conic-gradient(
+          from 0deg,
+          transparent 0deg 240deg,
+          #f0883e 305deg,
+          #fde68a 350deg,
+          transparent 360deg
+        );
+        animation-duration: 1.2s;
+      }
+      .indicator.boost.active::before {
+        background: conic-gradient(
+          from 0deg,
+          transparent 0deg 240deg,
+          #58a6ff 305deg,
+          #e0f2fe 350deg,
+          transparent 360deg
+        );
+        animation-duration: 0.9s;
+      }
+      button.field-btn.active::after,
+      .indicator.active::after {
+        content: "";
+        position: absolute;
+        inset: 1.5px;
+        border-radius: 4.5px;
+        background: #152b1e;
+        z-index: -1;
+      }
+      .indicator.active::after {
+        background: #2b1f12;
+      }
+      .indicator.boost.active::after {
+        background: #132338;
+      }
+      kbd {
+        display: inline-block;
+        padding: 1px 4px;
+        font-size: 10px;
+        line-height: 1.2;
+        border-radius: 3px;
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        color: #c9d1d9;
+      }
+      .hud {
+        display: grid;
+        grid-template-columns: 1fr 220px;
+        gap: 12px;
+        padding: 10px 14px;
+        background: #11161f;
+        border: 1px solid #262c36;
+        border-radius: 8px;
+        margin-bottom: 12px;
+        align-items: center;
       }
       .stats {
         display: flex;
-        gap: 20px;
-        padding: 10px 14px;
-        background: #161b22;
-        border: 1px solid #30363d;
-        border-radius: 8px;
-        margin-bottom: 14px;
-        font-size: 13px;
+        flex-wrap: wrap;
+        gap: 16px;
+        font-size: 12px;
+        color: #8b949e;
       }
       .stat-val {
         color: #58a6ff;
         font-weight: 700;
+        font-size: 14px;
       }
-      #stage {
-        width: 800px;
-        height: 500px;
-        background: #010409;
-        border: 1px solid #30363d;
-        border-radius: 8px;
+      .stat-val.good {
+        color: #3fb950;
+      }
+      .stat-val.warn {
+        color: #d29922;
+      }
+      .stat-val.bad {
+        color: #f85149;
+      }
+      #sparkline {
+        width: 220px;
+        height: 44px;
+        display: block;
+        border-radius: 4px;
+        background: #090d14;
+        border: 1px solid #21262d;
+      }
+      .stage-wrap {
         position: relative;
+        width: 880px;
+        height: 540px;
+        border-radius: 10px;
         overflow: hidden;
-        contain: layout style size;
+        border: 1px solid #262c36;
+        background: radial-gradient(circle at 50% 50%, #101726 0%, #05070c 100%);
+        cursor: crosshair;
+        contain: strict;
       }
-      .particle {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        background: #58a6ff;
+      .cursor-glow {
         position: absolute;
         left: 0;
         top: 0;
+        width: 160px;
+        height: 160px;
+        margin-left: -80px;
+        margin-top: -80px;
+        border-radius: 50%;
+        pointer-events: none;
+        background: radial-gradient(circle, rgba(88, 166, 255, 0.22) 0%, rgba(88, 166, 255, 0) 70%);
         will-change: transform;
-        contain: layout style paint;
+      }
+      .particle {
+        width: 12px;
+        height: 8px;
+        position: absolute;
+        left: 0;
+        top: 0;
+        background-repeat: no-repeat;
+        background-size: 12px 8px;
+        will-change: transform, opacity;
+        contain: strict;
+        pointer-events: none;
+      }
+      .particle.c0 {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M11.2 4C11.2 4.4 3.2 7.4 1.6 7.4C0.8 7.4 2.4 5.4 2.4 4C2.4 2.6 0.8 0.6 1.6 0.6C3.2 0.6 11.2 3.6 11.2 4Z' fill='%2358a6ff'/%3E%3C/svg%3E");
+      }
+      .particle.c1 {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M11.2 4C11.2 4.4 3.2 7.4 1.6 7.4C0.8 7.4 2.4 5.4 2.4 4C2.4 2.6 0.8 0.6 1.6 0.6C3.2 0.6 11.2 3.6 11.2 4Z' fill='%2379c0ff'/%3E%3C/svg%3E");
+      }
+      .particle.c2 {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M11.2 4C11.2 4.4 3.2 7.4 1.6 7.4C0.8 7.4 2.4 5.4 2.4 4C2.4 2.6 0.8 0.6 1.6 0.6C3.2 0.6 11.2 3.6 11.2 4Z' fill='%23a371f7'/%3E%3C/svg%3E");
+      }
+      .particle.c3 {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M11.2 4C11.2 4.4 3.2 7.4 1.6 7.4C0.8 7.4 2.4 5.4 2.4 4C2.4 2.6 0.8 0.6 1.6 0.6C3.2 0.6 11.2 3.6 11.2 4Z' fill='%23f778ba'/%3E%3C/svg%3E");
+      }
+      .particle.c4 {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M11.2 4C11.2 4.4 3.2 7.4 1.6 7.4C0.8 7.4 2.4 5.4 2.4 4C2.4 2.6 0.8 0.6 1.6 0.6C3.2 0.6 11.2 3.6 11.2 4Z' fill='%233fb950'/%3E%3C/svg%3E");
+      }
+      .particle.c5 {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M11.2 4C11.2 4.4 3.2 7.4 1.6 7.4C0.8 7.4 2.4 5.4 2.4 4C2.4 2.6 0.8 0.6 1.6 0.6C3.2 0.6 11.2 3.6 11.2 4Z' fill='%23f0b429'/%3E%3C/svg%3E");
+      }
+      .hint {
+        margin-top: 10px;
+        font-size: 12px;
+        color: #8b949e;
+        display: flex;
+        justify-content: space-between;
       }
     </style>
   </head>
   <body>
-    <div class="bar">
-      <div class="group" id="fw-group">
-        <span>Framework:</span>
-        <button data-fw="levia" class="active">Levia</button>
-        <button data-fw="solid">Solid.js</button>
-        <button data-fw="react">React 19</button>
-      </div>
-      <div class="group" id="count-group">
-        <span>Particles:</span>
-        <button data-count="3000">3,000</button>
-        <button data-count="10000" class="active">10,000</button>
-        <button data-count="30000">30,000</button>
-        <button data-count="50000">50,000</button>
-      </div>
-    </div>
+    <div class="shell">
+      <header>
+        <h1>Levia Gravity Swarm</h1>
+      </header>
 
-    <div class="stats">
-      <div>FPS: <span id="stat-fps" class="stat-val">--</span></div>
-      <div>JS Avg: <span id="stat-avg" class="stat-val">--</span> ms</div>
-      <div>JS P99: <span id="stat-p99" class="stat-val">--</span> ms</div>
-      <div>Mount: <span id="stat-mount" class="stat-val">--</span> ms</div>
-      <div>JS Heap: <span id="stat-heap" class="stat-val">--</span> MB</div>
-    </div>
+      <div class="bar">
+        <div class="group" id="fw-group">
+          <span>Engine:</span>
+          <button data-fw="levia" class="active">Levia</button>
+          <button data-fw="solid">Solid.js</button>
+          <button data-fw="react">React 19 + Compiler</button>
+        </div>
+      </div>
 
-    <div id="stage"></div>
+      <div class="hud">
+        <div class="stats">
+          <div>FPS: <span id="stat-fps" class="stat-val">--</span></div>
+          <div>Frame Avg: <span id="stat-avg" class="stat-val">--</span> ms</div>
+          <div>Mount: <span id="stat-mount" class="stat-val">--</span> ms</div>
+        </div>
+        <canvas id="sparkline" width="220" height="44"></canvas>
+      </div>
+
+      <div id="app-root"></div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -1,34 +1,23 @@
 import path from "node:path";
-import { defineConfig, transformWithEsbuild, type Plugin } from "vite";
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
 import solidPlugin from "vite-plugin-solid";
 import { levia } from "@levia/vite-plugin";
-
-function reactTsxPlugin(): Plugin {
-  return {
-    name: "vite-plugin-react-tsx-scoped",
-    enforce: "pre",
-    async transform(code, id) {
-      const [filepath] = id.split("?", 1);
-      if (!/\/src\/react\/.*\.tsx$/.test(filepath)) return null;
-      const result = await transformWithEsbuild(code, filepath, {
-        loader: "tsx",
-        jsx: "automatic",
-        jsxImportSource: "react",
-      });
-      return {
-        code: result.code,
-        map: result.map,
-      };
-    },
-  };
-}
+import { dom } from "@levia/dom/compiler";
 
 export default defineConfig({
+  base: "./",
   plugins: [
     levia({
+      backend: dom(),
       include: /\/src\/levia\/.*\.tsx$/,
     }),
-    reactTsxPlugin(),
+    react({
+      include: /\/src\/react\/.*\.tsx$/,
+      babel: {
+        plugins: [["babel-plugin-react-compiler", {}]],
+      },
+    }),
     solidPlugin({
       include: ["**/solid/**/*.tsx"],
     }),

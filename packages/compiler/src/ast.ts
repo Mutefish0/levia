@@ -190,6 +190,70 @@ export function hasTopLevelReturn(bodyAst: any): boolean {
 }
 
 /**
+ * Rewrite top-level `return` statements in an effect/dispose body into a zero-closure
+ * labeled block (`__eff: { ... break __eff; }`), leaving `return` inside nested functions,
+ * strings, and comments untouched.
+ */
+export function rewriteTopLevelReturnsToBreak(code: string): string {
+  const { ast, text, unwrap } = parseSnippetWithOxc(code, "body");
+  const returnNodes: Array<{
+    start: number;
+    end: number;
+    argStart?: number;
+    argEnd?: number;
+  }> = [];
+
+  walk(ast, {
+    enter(node: any) {
+      if (node.type === "ReturnStatement") {
+        if (node.argument) {
+          returnNodes.push({
+            start: node.start,
+            end: node.end,
+            argStart: node.argument.start,
+            argEnd: node.argument.end,
+          });
+        } else {
+          returnNodes.push({ start: node.start, end: node.end });
+        }
+        this.skip();
+        return;
+      }
+      if (
+        node.type === "FunctionDeclaration" ||
+        node.type === "FunctionExpression" ||
+        node.type === "ArrowFunctionExpression"
+      ) {
+        this.skip();
+      }
+    },
+  });
+
+  if (returnNodes.length === 0) return code;
+
+  let label = "__eff";
+  let idx = 1;
+  while (code.includes(`${label}:`)) {
+    label = `__eff${idx++}`;
+  }
+
+  returnNodes.sort((a, b) => b.start - a.start);
+  const base = ast.start;
+  let patched = text.slice(ast.start, ast.end);
+  for (const r of returnNodes) {
+    const relStart = r.start - base;
+    const relEnd = r.end - base;
+    const replacement =
+      r.argStart !== undefined && r.argEnd !== undefined
+        ? `{ (${text.slice(r.argStart, r.argEnd)}); break ${label}; }`
+        : `break ${label};`;
+    patched = patched.slice(0, relStart) + replacement + patched.slice(relEnd);
+  }
+
+  return `${label}: { ${unwrap(patched)} }`;
+}
+
+/**
  * Parse a JS expression with `oxc-parser` and return `{ object, property }` if and only if
  * it is a simple non-computed `Identifier.Identifier` member access (e.g. `rows.remove`).
  */

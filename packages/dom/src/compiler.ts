@@ -104,8 +104,20 @@ function serializeBlueprintToHtml(
     return `<${node.tag}${attrsHtml}> </${node.tag}>`;
   }
   let innerHtml = "";
+  let domChildIdx = 0;
   for (let i = 0; i < children.length; i++) {
-    innerHtml += serializeBlueprintToHtml(children[i], [...path, i], slotPaths, textSeededSlots);
+    if (i > 0 && children[i - 1].tag === "#text" && children[i].tag === "#text") {
+      // Prevent HTML parser from merging adjacent #text nodes into a single Text node
+      innerHtml += "<!>";
+      domChildIdx++;
+    }
+    innerHtml += serializeBlueprintToHtml(
+      children[i],
+      [...path, domChildIdx],
+      slotPaths,
+      textSeededSlots,
+    );
+    domChildIdx++;
   }
   return `<${node.tag}${attrsHtml}>${innerHtml}</${node.tag}>`;
 }

@@ -277,7 +277,10 @@ export function emitProgram(
             other.parentTableIdx === t.parentTableIdx &&
             other.parentHostCol === t.parentHostCol,
         );
-        if (!hasOtherParentHostChild && !hasOtherListSharingParent) {
+        const hasNestedFragmentList = tables.some(
+          (other) => other.parentTableIdx === t.index && !other.parentHostCol,
+        );
+        if (!hasOtherParentHostChild && !hasOtherListSharingParent && !hasNestedFragmentList) {
           const rootHostCols = t.hosts
             .filter(
               (h) =>
@@ -879,39 +882,67 @@ export function emitProgram(
 
     let parentArg: string | undefined;
     let beforeArg: string | undefined;
-    let declaredPRow = false;
-    const ensurePRow = () => {
-      if (!declaredPRow && table.parentTableIdx !== undefined) {
-        const pTable = tables[table.parentTableIdx];
-        out.push(
-          `${indent}const __pRow = ${pTable.archVar}.idToRow[${table.archVar}.cols.__parentId[__r]];`,
-        );
-        declaredPRow = true;
+    const declaredAncestorRows = new Map<number, string>();
+    const ensureAncestorRow = (depth: number): string => {
+      const existing = declaredAncestorRows.get(depth);
+      if (existing) return existing;
+      const chain: (typeof table)[] = [table];
+      let cur = table;
+      for (let d = 0; d < depth; d++) {
+        cur = tables[cur.parentTableIdx!];
+        chain.push(cur);
       }
+      for (let d = 1; d <= depth; d++) {
+        if (declaredAncestorRows.has(d)) continue;
+        const varName = d === 1 ? "__pRow" : `__pRow${d - 1}`;
+        const childT = chain[d - 1];
+        const parentT = chain[d];
+        if (d === 1) {
+          out.push(
+            `${indent}const ${varName} = ${parentT.archVar}.idToRow[${childT.archVar}.cols.__parentId[__r]];`,
+          );
+        } else {
+          const prevVar = declaredAncestorRows.get(d - 1)!;
+          out.push(
+            `${indent}const ${varName} = ${prevVar} >= 0 ? ${parentT.archVar}.idToRow[${childT.archVar}.cols.__parentId[${prevVar}]] : -1;`,
+          );
+        }
+        declaredAncestorRows.set(d, varName);
+      }
+      return declaredAncestorRows.get(depth)!;
     };
     if (h.parentHostCol) {
       parentArg = `${table.archVar}.cols.${h.parentHostCol}[__r]`;
-    } else if (
-      table.isLoop &&
-      table.parentHostCol &&
-      table.parentTableIdx !== undefined
-    ) {
-      const pTable = tables[table.parentTableIdx];
-      ensurePRow();
-      parentArg = `__pRow >= 0 ? ${pTable.archVar}.cols.${table.parentHostCol}[__pRow] : undefined`;
+    } else if (table.isLoop) {
+      let cur: typeof table = table;
+      let depth = 0;
+      while (cur.isLoop && cur.parentTableIdx !== undefined) {
+        depth++;
+        const pTable = tables[cur.parentTableIdx];
+        if (cur.parentHostCol) {
+          const rowVar = ensureAncestorRow(depth);
+          parentArg = `${rowVar} >= 0 ? ${pTable.archVar}.cols.${cur.parentHostCol}[${rowVar}] : undefined`;
+          break;
+        }
+        cur = pTable;
+      }
     }
     if (mode === "commit" && h.nextSiblingHostCol) {
       beforeArg = `${table.archVar}.cols.${h.nextSiblingHostCol}[__r]`;
-    } else if (
-      mode === "commit" &&
-      table.isLoop &&
-      !h.parentHostCol &&
-      table.anchorHostCol &&
-      table.parentTableIdx !== undefined
-    ) {
-      const pTable = tables[table.parentTableIdx];
-      ensurePRow();
-      beforeArg = `__pRow >= 0 ? ${pTable.archVar}.cols.${table.anchorHostCol}[__pRow] : null`;
+    } else if (mode === "commit" && table.isLoop && !h.parentHostCol) {
+      let cur: typeof table = table;
+      let depth = 0;
+      while (cur.isLoop && cur.parentTableIdx !== undefined) {
+        depth++;
+        const pTable = tables[cur.parentTableIdx];
+        if (cur.anchorHostCol) {
+          const rowVar = ensureAncestorRow(depth);
+          beforeArg = `${rowVar} >= 0 ? ${pTable.archVar}.cols.${cur.anchorHostCol}[${rowVar}] : null`;
+          break;
+        }
+        if (cur.parentHostCol) break;
+        cur = pTable;
+      }
     }
 
     const tmpl = hostTemplatesByRootKey.get(`${table.index}:${h.colName}`);
@@ -1626,6 +1657,48 @@ export function emitProgram(
         for (const l of bInit.else) sysLoopLines.push(`        ${l}`);
         sysLoopLines.push(`      }`);
       }
+    }
+    // Hydrate initial items of any nested <List> owned by a dynamically mounted loop row
+    if (t.isLoop) for (const childT of tables) {
+      if (
+        !childT.isLoop ||
+        childT.loopGuard ||
+        childT.listOwnerTableIdx !== t.index ||
+        !childT.listColName
+      ) {
+        continue;
+      }
+      const listInitMarker = `.cols.${childT.listColName}[__r] =`;
+      if (!seg.initLines.some((l) => l.includes(listInitMarker))) continue;
+      sysLoopLines.push(`      {`);
+      sysLoopLines.push(`        const __pid = ${t.archVar}.rowToId[__r];`);
+      sysLoopLines.push(`        const __lst = ${t.archVar}.cols.${childT.listColName}[__r];`);
+      sysLoopLines.push(`        if (__lst) {`);
+      sysLoopLines.push(`          for (const __item of __lst) {`);
+      sysLoopLines.push(
+        `            const __existEid = ${childT.name}_itemToEntity.get(__item.id);`,
+      );
+      sysLoopLines.push(
+        `            if (__existEid !== undefined && ${childT.archVar}.alive[__existEid] !== 0 && ${childT.archVar}.cols.__state[${childT.archVar}.idToRow[__existEid]] !== 3) continue;`,
+      );
+      sysLoopLines.push(`            const __eid = ${childT.archVar}.alloc();`);
+      sysLoopLines.push(`            const __cr = ${childT.archVar}.idToRow[__eid];`);
+      sysLoopLines.push(`            ${childT.name}_itemToEntity.set(__item.id, __eid);`);
+      sysLoopLines.push(`            ${childT.archVar}.cols.__parentId[__cr] = __pid;`);
+      sysLoopLines.push(`            ${childT.archVar}.cols.__listItemId[__cr] = __item.id;`);
+      for (const f of childT.itemFields ?? []) {
+        const coerced = coerceExpr(f.type, `__item.${f.name}`);
+        sysLoopLines.push(`            ${childT.archVar}.cols.__item_${f.name}[__cr] = ${coerced};`);
+      }
+      const cDirtyWords = tableDirtyWords.get(childT.index) ?? 0;
+      for (let w = 0; w < cDirtyWords; w++) {
+        sysLoopLines.push(`            ${childT.archVar}.cols.__hostDirty${w}[__cr] = 0;`);
+      }
+      sysLoopLines.push(`            ${childT.archVar}.cols.__state[__cr] = 1;`);
+      sysLoopLines.push(`            ${childT.name}_hasLifecycle = true;`);
+      sysLoopLines.push(`          }`);
+      sysLoopLines.push(`        }`);
+      sysLoopLines.push(`      }`);
     }
     if (isLastSegOfTable) {
       sysLoopLines.push(`      cols.__state[__r] = 2;`);

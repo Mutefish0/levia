@@ -5,6 +5,7 @@ import {
   hasTopLevelReturn,
   isAtomicExpression,
   parseSnippetWithOxc,
+  rewriteTopLevelReturnsToBreak,
 } from "./ast.js";
 import type {
   AtomicDeclIR,
@@ -277,6 +278,8 @@ export function flattenProgram(
       directMountLocals?: ReadonlySet<string>;
       /** Prefix for local JS variables in init block to avoid collisions */
       localJsPrefix?: string;
+      /** Wrap top-level return statements in an IIFE (default true for system mode) */
+      wrapEarlyReturn?: boolean;
     },
   ): { code: string; deps: ColumnRef[]; usesId: boolean } {
     const { ast, text, unwrap } = parseSnippetWithOxc(source, kind);
@@ -686,8 +689,11 @@ export function flattenProgram(
     const hasExternalWrite = [...res.writes.values()].some((s) =>
       s.has("external"),
     );
+    const shouldWrapReturn = opts.wrapEarlyReturn ?? opts.mode === "system";
+    if (shouldWrapReturn && kind === "body" && hasTopLevelReturn(ast)) {
+      code = rewriteTopLevelReturnsToBreak(code);
+    }
     if (opts.mode === "system" && kind === "body") {
-      if (hasTopLevelReturn(ast)) code = `(() => { ${code} })();`;
       if (hasExternalWrite) {
         usesId = true;
         code = `const __myGen = ${scope.table.archVar}.gen[${opts.idVar}]; ${code}`;
@@ -1454,6 +1460,7 @@ export function flattenProgram(
           idVar: "__id",
           nextPolicy: "callback",
           directMountLocals,
+          wrapEarlyReturn: true,
         });
         const hookStep: FlattenedHookStep = {
           kind: "effect",
