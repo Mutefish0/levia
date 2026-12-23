@@ -120,22 +120,11 @@ function Layer6(props: Props) {
   const orbit = useRef<ReturnType<typeof nextOrbit> | null>(null);
   useEffect(() => {
     const star = (orbit.current ??= nextOrbit());
-    // Wait for all six local increments and the root input to settle.
-    if (!view.busy || value !== tick * 7) return;
     const angle = star.phase + value * star.speed;
     const x = Math.cos(angle) * star.radius;
     const y = Math.sin(angle) * star.radius;
-    const size = star.size * (1 + 0.24 * Math.sin(value * 0.012 + star.phase));
-    if (
-      x + size >= view.left &&
-      x - size <= view.right &&
-      y + size >= view.top &&
-      y - size <= view.bottom
-    ) {
-      view.draw(x, y, size, star.color);
-    }
-    view.finishLeaf();
-  }, [value, tick, view]);
+    view.draw(star, x, y, value);
+  }, [value, view]);
   return null;
 }
 

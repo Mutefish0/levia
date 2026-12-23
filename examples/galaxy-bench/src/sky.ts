@@ -1,7 +1,8 @@
 import { interruptSample, recordFrame } from "./results.ts";
 
 const branches = 6;
-export const leafCount = branches ** 5;
+const levels = 6;
+export const leafCount = branches ** (levels - 1);
 const starsPerArm = leafCount / branches;
 
 // Static leaves claim one orbit each when mounted.
@@ -17,6 +18,7 @@ export function nextOrbit() {
   const light = ((index * 2654435761) >>> 0) / 2 ** 32;
   const bright = light > 0.94;
   return {
+    lastValue: 0,
     radius,
     phase:
       (arm * 2 * Math.PI) / branches +
@@ -77,14 +79,17 @@ for (let i = 0; i < 2 * branches; i++) {
 
 const initialZoom = 1.2;
 const camera = { x: 0, y: 0, zoom: initialZoom };
-let scale = 1,
-  width = 1,
+let width = 1,
   height = 1,
   ratio = 1;
+function cameraScale() {
+  return (Math.min(width, height) / 1000) * camera.zoom;
+}
+let busy = false;
+let expectedValue = 0;
 let visited = 0;
 let updateStart: number | undefined;
 export const sky = {
-  busy: false,
   paused: false,
   pause(paused: boolean) {
     this.paused = paused;
@@ -96,8 +101,10 @@ export const sky = {
   right: 0,
   bottom: 0,
   begin() {
-    if (this.busy || this.paused) return false;
-    this.busy = true;
+    if (busy || this.paused) return false;
+    busy = true;
+    // Each accepted tick increments the root input and one local per level.
+    expectedValue += 1 + levels;
     visited = 0;
     const w = Math.round(width * ratio),
       h = Math.round(height * ratio);
@@ -105,7 +112,7 @@ export const sky = {
       buffer.width = w;
       buffer.height = h;
     }
-    scale = (Math.min(width, height) / 1000) * camera.zoom;
+    const scale = cameraScale();
     this.left = camera.x - width / scale / 2;
     this.right = camera.x + width / scale / 2;
     this.top = camera.y - height / scale / 2;
@@ -124,45 +131,63 @@ export const sky = {
     updateStart = performance.now();
     return true;
   },
-  draw(x: number, y: number, size: number, color: number) {
-    ctx.drawImage(
-      sprites,
-      color * tile,
-      0,
-      tile,
-      tile,
-      x - size,
-      y - size,
-      size * 2,
-      size * 2,
-    );
-  },
-  finishLeaf() {
-    if (++visited !== leafCount) return;
-    // Includes leaf draw calls and scheduling delays, excludes the final blit.
-    if (updateStart !== undefined) recordFrame(updateStart, performance.now());
-    if (canvas.width !== buffer.width || canvas.height !== buffer.height) {
-      canvas.width = buffer.width;
-      canvas.height = buffer.height;
+  draw(
+    star: ReturnType<typeof nextOrbit>,
+    x: number,
+    y: number,
+    value: number,
+  ) {
+    // Ignore partial cascades and repeated effects for the same star.
+    if (!busy || value !== expectedValue || star.lastValue === value) return;
+    star.lastValue = value;
+    const size = star.size * (1 + 0.24 * Math.sin(value * 0.012 + star.phase));
+    if (
+      x + size >= this.left &&
+      x - size <= this.right &&
+      y + size >= this.top &&
+      y - size <= this.bottom
+    ) {
+      ctx.drawImage(
+        sprites,
+        star.color * tile,
+        0,
+        tile,
+        tile,
+        x - size,
+        y - size,
+        size * 2,
+        size * 2,
+      );
     }
-    screen.globalCompositeOperation = "copy";
-    screen.drawImage(buffer, 0, 0);
-    this.busy = false;
+    finishLeaf();
   },
   reset() {
     nextStar = 0;
-    this.busy = false;
+    expectedValue = 0;
+    busy = false;
     updateStart = undefined;
     screen.clearRect(0, 0, canvas.width, canvas.height);
   },
 };
 
+function finishLeaf() {
+  if (++visited !== leafCount) return;
+  // Includes leaf draw calls and scheduling delays, excludes the final blit.
+  if (updateStart !== undefined) recordFrame(updateStart, performance.now());
+  if (canvas.width !== buffer.width || canvas.height !== buffer.height) {
+    canvas.width = buffer.width;
+    canvas.height = buffer.height;
+  }
+  screen.globalCompositeOperation = "copy";
+  screen.drawImage(buffer, 0, 0);
+  busy = false;
+}
+
 const zoomLabel = document.getElementById("zoom")!;
 zoomLabel.textContent = initialZoom.toFixed(1) + "×";
 function zoom(factor: number, x = 0, y = 0) {
   const next = Math.max(1, Math.min(16, camera.zoom * factor));
-  const shift =
-    (1 - camera.zoom / next) / ((Math.min(width, height) / 1000) * camera.zoom);
+  const shift = (1 - camera.zoom / next) / cameraScale();
   camera.x += x * shift;
   camera.y += y * shift;
   camera.zoom = next;
@@ -183,20 +208,49 @@ canvas.onwheel = (e) => {
     e.offsetY - height / 2,
   );
 };
-let lastX = 0,
-  lastY = 0;
+const pointers = new Map<number, PointerEvent>();
 canvas.onpointerdown = (e) => {
+  if (pointers.size >= 2) return;
   canvas.setPointerCapture(e.pointerId);
-  lastX = e.clientX;
-  lastY = e.clientY;
+  pointers.set(e.pointerId, e);
 };
 canvas.onpointermove = (e) => {
-  if (!canvas.hasPointerCapture(e.pointerId)) return;
-  camera.x -= (e.clientX - lastX) / scale;
-  camera.y -= (e.clientY - lastY) / scale;
-  lastX = e.clientX;
-  lastY = e.clientY;
+  const previous = pointers.get(e.pointerId);
+  if (!previous) return;
+  pointers.set(e.pointerId, e);
+
+  // With two fingers, each pointer moves the midpoint by half its delta.
+  const scale = cameraScale() * pointers.size;
+  camera.x -= (e.clientX - previous.clientX) / scale;
+  camera.y -= (e.clientY - previous.clientY) / scale;
+  if (pointers.size !== 2) return;
+
+  const [a, b] = pointers.values();
+  const other = a === e ? b : a;
+  const before = Math.hypot(
+    previous.clientX - other.clientX,
+    previous.clientY - other.clientY,
+  );
+  const after = Math.hypot(
+    e.clientX - other.clientX,
+    e.clientY - other.clientY,
+  );
+  if (before > 0 && after > 0) {
+    zoom(
+      after / before,
+      (a.clientX + b.clientX - width) / 2,
+      (a.clientY + b.clientY - height) / 2,
+    );
+  }
 };
+function releasePointer(e: PointerEvent) {
+  pointers.delete(e.pointerId);
+}
+canvas.onpointerup =
+  canvas.onpointercancel =
+  canvas.onlostpointercapture =
+    releasePointer;
+
 document.getElementById("plus")!.onclick = () => zoom(1.5);
 document.getElementById("minus")!.onclick = () => zoom(1 / 1.5);
 document.getElementById("home")!.onclick = () => {

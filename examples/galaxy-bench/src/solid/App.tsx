@@ -122,21 +122,7 @@ function Layer6(props: Props) {
   const positionX = createMemo(() => Math.cos(angle()) * star.radius);
   const positionY = createMemo(() => Math.sin(angle()) * star.radius);
   createEffect(() => {
-    const x = positionX(),
-      y = positionY();
-    // Wait for all six local increments and the root input to settle.
-    if (!view.busy || value() !== tick() * 7) return;
-    const size =
-      star.size * (1 + 0.24 * Math.sin(value() * 0.012 + star.phase));
-    if (
-      x + size >= view.left &&
-      x - size <= view.right &&
-      y + size >= view.top &&
-      y - size <= view.bottom
-    ) {
-      view.draw(x, y, size, star.color);
-    }
-    view.finishLeaf();
+    view.draw(star, positionX(), positionY(), value());
   });
   return null;
 }

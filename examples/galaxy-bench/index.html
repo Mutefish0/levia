@@ -2,12 +2,15 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Levia · Galaxy Benchmark</title>
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"
+    />
+    <title>Galaxy Benchmark</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <canvas aria-label="Galaxy. Drag to pan, scroll to zoom."></canvas>
+    <canvas aria-label="Galaxy. Drag to pan, pinch or scroll to zoom."></canvas>
     <header>
       <nav aria-label="Framework">
         <button data-fw="solid" aria-pressed="true">Solid.js</button>
@@ -46,13 +49,9 @@
         <form method="dialog"><button autofocus>← Back to galaxy</button></form>
         <h1 id="results-title">Reactive TSX Framework Benchmark</h1>
         <p class="workload">
-          Each frame updates <strong>9,331 reactive components</strong> across
-          <strong>6 levels</strong>. Each parent passes its value to 6 children.
-        </p>
-        <p>
-          The tree uses 9,331 local states (<code>useState</code>) and 9,331 derived values
-          (<code>useMemo</code>). Solid.js uses
-          <code>createSignal</code> and <code>createMemo</code>.
+          Each frame, updates cascade through a 6-level tree of
+          <strong>9,331 reactive components</strong>. Each parent passes its computed value to 6
+          children.
         </p>
         <div class="charts">
           <figure>
@@ -60,7 +59,7 @@
             <div id="fps-chart"></div>
           </figure>
           <figure>
-            <figcaption>JS Time <small>Lower is better ↓</small></figcaption>
+            <figcaption>JS Time <small>per frame · Lower is better ↓</small></figcaption>
             <div id="time-chart"></div>
           </figure>
         </div>
