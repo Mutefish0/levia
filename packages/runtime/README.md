@@ -7,16 +7,16 @@ Levia is a compiler that turns your whole app written in declarative TSX into a 
 ## A Quick Look
 
 ```tsx
-import { useMemo, useSource } from "levia-js";
+import { useMemo, useState } from "levia-js";
 import { render } from "@levia/dom";
 
 function Counter() {
-  const count = useSource<number>(0);
+  const [count, setCount] = useState<number>(0);
 
   // Reactive dependencies are tracked automatically at compile time.
   const doubled = useMemo<number>(() => count * 2);
 
-  return <button onClick={() => { count.next = count + 1; }}>{doubled}</button>;
+  return <button onClick={() => setCount(count + 1)}>{doubled}</button>;
 }
 
 render(() => Counter(), document.getElementById("app")!);

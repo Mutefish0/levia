@@ -6,7 +6,7 @@ describe("Levia Integration: <List> + useList + ParticleSwarm Physics (Design 2.
   it("drives physics with [props.tick] only, ignores gravity change until next tick, and self-destroys via shared particles.remove", () => {
     const mod = loadSource(`
       import {
-        useSource,
+        useState,
         useEffect,
         useList,
         List,
@@ -24,15 +24,17 @@ describe("Levia Integration: <List> + useList + ParticleSwarm Physics (Design 2.
         gravity: Reactive<f32>;
         onDestroy: (id: number) => void;
       }) {
-        const x = useSource<f32>(props.x);
-        const y = useSource<f32>(props.y);
-        const vy = useSource<f32>(0);
+        const [x, setX] = useState<f32>(props.x);
+        const [y, setY] = useState<f32>(props.y);
+        const [vy, setVy] = useState<f32>(0);
 
         useEffect(() => {
           if (props.tick > 0) {
-            vy.next = vy + props.gravity;
-            y.next = y + vy.next;
-            if (y.next > 100) props.onDestroy(props.id);
+            const nextVy = vy + props.gravity;
+            const nextY = y + nextVy;
+            setVy(nextVy);
+            setY(nextY);
+            if (nextY > 100) props.onDestroy(props.id);
           }
         }, [props.tick]);
 
@@ -40,8 +42,8 @@ describe("Levia Integration: <List> + useList + ParticleSwarm Physics (Design 2.
       }
 
       export function Swarm() {
-        const tick = useSource<i32>(0);
-        const gravity = useSource<f32>(10);
+        const [tick, setTick] = useState<i32>(0);
+        const [gravity, setGravity] = useState<f32>(10);
         const particles = useList<ParticleInit>([
           { x: 1, y: 0 },
           { x: 2, y: 95 },
@@ -51,8 +53,8 @@ describe("Levia Integration: <List> + useList + ParticleSwarm Physics (Design 2.
           <>
             <host
               kind="swarm"
-              onTick={() => { tick.next = tick + 1; }}
-              onSetGravity={(g: number) => { gravity.next = g; }}
+              onTick={() => { setTick(tick + 1); }}
+              onSetGravity={(g: number) => { setGravity(g); }}
             />
             <List of={particles}>
               {(item) => (

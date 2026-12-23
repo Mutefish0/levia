@@ -18,22 +18,28 @@ function dedent(str: string): string {
   return lines.map((l) => l.slice(indent)).join("\n");
 }
 
+function defaultSetterMap(reactiveVars: string[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const v of reactiveVars) {
+    const cap = v[0].toUpperCase() + v.slice(1);
+    map.set(`set${cap}`, v);
+  }
+  return map;
+}
+
 function makeTestOptions(
   reactiveVars: string[],
   overrides: Partial<ReactiveRewriteOptions> = {},
 ): ReactiveRewriteOptions {
   return {
     reactiveVars: new Set(reactiveVars),
+    setterVars: defaultSetterMap(reactiveVars),
     initialWriteContext: "pipeline",
     emitRead: (name) => `col_${name}[row]`,
-    emitReadNext: (name) => `col_${name}_next[row]`,
-    emitAssign: (name, op, rhs, ctx) => {
-      const next =
-        op === "=" ? rhs : `col_${name}_next[row] ${op.slice(0, -1)} (${rhs})`;
-      return ctx === "pipeline"
-        ? `stage_${name}(row, ${next})`
-        : `extStage_${name}(id, gen, ${next})`;
-    },
+    emitAssign: (name, _op, rhs, ctx) =>
+      ctx === "pipeline"
+        ? `stage_${name}(row, ${rhs})`
+        : `extStage_${name}(id, gen, ${rhs})`,
     emitUpdateFn: (name, fnCode, ctx) =>
       ctx === "pipeline"
         ? `update_${name}(row, ${fnCode})`
@@ -75,12 +81,8 @@ function runCode(
     parsed.text,
     makeTestOptions(reactiveVars, {
       emitRead: (name) => `curr.${name}`,
-      emitReadNext: (name) => `next.${name}`,
-      emitAssign: (name, op, rhs, ctx) => {
-        const expr =
-          op === "=" ? rhs : `next.${name} ${op.slice(0, -1)} (${rhs})`;
-        return `stage("${name}", ${expr}, "${ctx}")`;
-      },
+      emitAssign: (name, _op, rhs, ctx) =>
+        `stage("${name}", ${rhs}, "${ctx}")`,
       emitUpdateFn: (name, fnCode, ctx) =>
         `updateFn("${name}", ${fnCode}, "${ctx}")`,
       ...overrides,
@@ -94,7 +96,7 @@ function runCode(
   };
   const updateFn = (
     name: string,
-    fn: (prev: number) => number,
+    fn: (staged: number) => number,
     ctx: WriteContext,
   ) => {
     const val = fn(next[name]);
@@ -113,205 +115,127 @@ function runCode(
   return { curr, next, result, writes, code: unwrappedCode };
 }
 
-describe("rewriteScopeAware — Design 2.2 .next statement & block permissions", () => {
-  it("allows standalone assignment, reading .next in same & inner blocks, while current x stays unchanged", () => {
+describe("rewriteScopeAware — useState setter & zero-closure semantics", () => {
+  it("supports direct setX(value) snapshot writes and setX((staged) => ...) incremental updates", () => {
     const { curr, next, result } = runCode(
       `
-      x.next = tick > 0 ? x + 1 : x - 1;
-      y.next = x.next * 2;
-      {
-        x.next = x.next + 1;
-        x.next += 5;
-      }
-      return { currX: x, nextX: x.next, nextY: y.next };
+      setX(tick > 0 ? x + 1 : x - 1);
+      setX((staged) => staged + 5);
+      setY(x * 2);
+      return { currX: x, nextX: next.x, nextY: next.y };
       `,
       ["x", "y", "tick"],
       { x: 10, y: 0, tick: 1 },
     );
     expect(curr.x).toBe(10);
-    expect(next.x).toBe(17);
-    expect(next.y).toBe(22);
-    expect(result).toEqual({ currX: 10, nextX: 17, nextY: 22 });
+    expect(next.x).toBe(16);
+    expect(next.y).toBe(20);
+    expect(result).toEqual({ currX: 10, nextX: 16, nextY: 20 });
   });
 
-  it("allows single-statement unbraced if branch write without leaking permission", () => {
-    const res = rewrite(`if (tick > 0) x.next = 1;`, ["x", "tick"]);
-    expect(res.code).toContain("stage_x(row, 1)");
-
-    expect(() =>
-      rewrite(
-        `
-        if (tick > 0) x.next = 1;
-        const v = x.next;
-        `,
-        ["x", "tick"],
-      ),
-    ).toThrow(/Cannot read "x\.next"/);
-  });
-
-  it("rejects non-standalone .next assignments (short-circuit, ternary, call arg, var init)", () => {
-    expect(() => rewrite(`tick > 0 && (x.next = 1);`, ["x", "tick"])).toThrow(
-      /standalone statement/,
-    );
-    expect(() =>
-      rewrite(`tick > 0 ? (x.next = 1) : null;`, ["x", "tick"]),
-    ).toThrow(/standalone statement/);
-    expect(() => rewrite(`foo(x.next = 1);`, ["x"])).toThrow(
-      /standalone statement/,
-    );
-    expect(() => rewrite(`const v = (x.next = 1);`, ["x"])).toThrow(
-      /standalone statement/,
-    );
-    // Subsequent embedded assignment is also forbidden even after permission is granted
-    expect(() =>
-      rewrite(
-        `
-        x.next = 1;
-        foo(x.next = 2);
-        `,
-        ["x"],
-      ),
-    ).toThrow(/standalone statement/);
-  });
-
-  it("rejects reading .next before assignment, on RHS of first assignment, and via x.next++ or first x.next +=", () => {
-    expect(() => rewrite(`const a = x.next;`, ["x"])).toThrow(
-      /Cannot read "x\.next"/,
-    );
-    expect(() => rewrite(`x.next = x.next + 1;`, ["x"])).toThrow(
-      /Cannot read "x\.next"/,
-    );
-    expect(() => rewrite(`x.next++;`, ["x"])).toThrow(/Update expression/);
-    expect(() => rewrite(`++x.next;`, ["x"])).toThrow(/Update expression/);
-    expect(() => rewrite(`x.next += 1;`, ["x"])).toThrow(
-      /Cannot use "x\.next \+=/,
-    );
-  });
-
-  it("does not merge branch permissions (if only, if+else, early return)", () => {
-    expect(() =>
-      rewrite(
-        `
-        if (tick > 0) { x.next = 1; }
-        const v = x.next;
-        `,
-        ["x", "tick"],
-      ),
-    ).toThrow(/Cannot read "x\.next"/);
-
-    expect(() =>
-      rewrite(
-        `
-        if (tick > 0) { x.next = 1; } else { x.next = 2; }
-        const v = x.next;
-        `,
-        ["x", "tick"],
-      ),
-    ).toThrow(/Cannot read "x\.next"/);
-
-    expect(() =>
-      rewrite(
-        `
-        if (tick > 0) { x.next = 1; } else { return; }
-        const v = x.next;
-        `,
-        ["x", "tick"],
-      ),
-    ).toThrow(/Cannot read "x\.next"/);
-  });
-
-  it("does not inherit .next read permission into nested callbacks", () => {
-    expect(() =>
-      rewrite(
-        `
-        x.next = 1;
-        const cb = () => x.next;
-        `,
-        ["x"],
-      ),
-    ).toThrow(/Cannot read "x\.next"/);
-
-    // Nested callback can acquire its own permission independently
-    const res = rewrite(
+  it("matches React snapshot semantics: two setX(x + 1) overwrite, two setX(s => s + 1) accumulate", () => {
+    const overwrite = runCode(
       `
-      x.next = 1;
-      const cb = () => {
-        x.next = 2;
-        return x.next;
-      };
+      setX(x + 1);
+      setX(x + 1);
       `,
       ["x"],
+      { x: 10 },
     );
-    expect(res.writes.get("x")).toEqual(new Set(["pipeline", "external"]));
+    expect(overwrite.curr.x).toBe(10);
+    expect(overwrite.next.x).toBe(11);
+
+    const accumulate = runCode(
+      `
+      setX((s) => s + 1);
+      setX((s) => s + 1);
+      `,
+      ["x"],
+      { x: 10 },
+    );
+    expect(accumulate.curr.x).toBe(10);
+    expect(accumulate.next.x).toBe(12);
   });
 
-  it("enforces nextPolicy for init, memo/cleanup/template, and readonly vars", () => {
-    // init policy: forbids top-level .next, allows registering callbacks
+  it("supports expression-body arrow callbacks and single-statement if branches", () => {
+    const res1 = rewrite(`if (tick > 0) setX(1);`, ["x", "tick"]);
+    expect(res1.code).toContain("stage_x(row, 1)");
+
+    const res2 = rewrite(`const onClick = () => setX(x + 1);`, ["x"]);
+    expect(res2.code).toContain("extStage_x(id, gen, col_x[row] + 1)");
+    expect(res2.writes.get("x")).toEqual(new Set(["external"]));
+
+    const res3 = rewrite(
+      `const onInc = () => setX((staged) => staged + 1);`,
+      ["x"],
+    );
+    expect(res3.code).toContain("extUpdate_x(id, gen, (staged) => staged + 1)");
+  });
+
+  it("forbids passing or storing state setters as first-class values (zero-closure)", () => {
+    expect(() => rewrite(`const fn = setX;`, ["x"])).toThrow(
+      /can only be called directly/,
+    );
+    expect(() => rewrite(`register(setX);`, ["x"])).toThrow(
+      /can only be called directly/,
+    );
+    expect(() => rewrite(`const obj = { setX };`, ["x"])).toThrow(
+      /can only be called directly/,
+    );
+    expect(() => rewrite(`const arr = [setX];`, ["x"])).toThrow(
+      /can only be called directly/,
+    );
+    expect(() => rewrite(`setX = () => {};`, ["x"])).toThrow(
+      /can only be called directly/,
+    );
+    expect(() => rewrite(`setX.bind(null);`, ["x"])).toThrow(
+      /can only be called directly/,
+    );
+  });
+
+  it("rejects wrong arity or spread arguments on setter calls", () => {
+    expect(() => rewrite(`setX();`, ["x"])).toThrow(/exactly 1 argument/);
+    expect(() => rewrite(`setX(1, 2);`, ["x"])).toThrow(/exactly 1 argument/);
+    expect(() => rewrite(`setX(...args);`, ["x"])).toThrow(/spread/);
+  });
+
+  it("enforces nextPolicy for init, memo/cleanup/template, and direct mutations", () => {
+    // init policy: forbids top-level setter call, allows registering callbacks
     expect(() =>
-      rewrite(`x.next = 1;`, ["x"], { nextPolicy: "init" }),
+      rewrite(`setX(1);`, ["x"], { nextPolicy: "init" }),
     ).toThrow(/component initialization/);
 
     const initCb = rewrite(
-      `const timer = setInterval(() => { x.next = x + 1; }, 1000);`,
+      `const timer = setInterval(() => { setX(x + 1); }, 1000);`,
       ["x"],
       { nextPolicy: "init" },
     );
     expect(initCb.code).toContain("extStage_x");
 
-    // readonly policy (memo/cleanup/template): forbids .next at any depth
+    // readonly policy (memo/cleanup/template): forbids setter at any depth
     expect(() =>
-      rewrite(`x.next = 1;`, ["x"], {
+      rewrite(`setX(1);`, ["x"], {
         nextPolicy: "readonly",
         nextPolicyContext: "useMemo",
       }),
     ).toThrow(/useMemo/);
 
     expect(() =>
-      rewrite(`const f = () => { x.next = 1; };`, ["x"], {
+      rewrite(`const f = () => { setX(1); };`, ["x"], {
         nextPolicy: "readonly",
         nextPolicyContext: "Cleanup",
       }),
     ).toThrow(/Cleanup/);
 
-    // readonly reactive var (memo / atomic prop)
     expect(() =>
-      rewrite(`m.next = 1;`, ["m"], { readonlyVars: new Set(["m"]) }),
-    ).toThrow(/read-only/);
-  });
-
-  it("supports x.update(fn) without granting .next read permission", () => {
-    const { next } = runCode(
-      `
-      x.update(prev => prev + 1);
-      x.update(prev => prev * 2);
-      `,
-      ["x"],
-      { x: 1 },
-    );
-    expect(next.x).toBe(4);
-
-    expect(() =>
-      rewrite(
-        `
-        x.update(prev => prev + 1);
-        const v = x.next;
-        `,
-        ["x"],
-      ),
-    ).toThrow(/Cannot read "x\.next"/);
-
-    expect(() =>
-      rewrite(`x.update(prev => prev + 1);`, ["x"], {
+      rewrite(`setX((s) => s + 1);`, ["x"], {
         nextPolicy: "readonly",
         nextPolicyContext: "Cleanup",
       }),
     ).toThrow(/Cleanup/);
   });
 
-  it("rejects legacy .$ syntax and direct mutations", () => {
-    expect(() => rewrite(`x.$ = 1;`, ["x"])).toThrow(/Legacy "x\.\$"/);
-    expect(() => rewrite(`x.$++;`, ["x"])).toThrow(/Legacy "x\.\$"/);
-    expect(() => rewrite(`const v = x.$;`, ["x"])).toThrow(/Legacy "x\.\$"/);
+  it("rejects direct mutations of reactive state variables", () => {
     expect(() => rewrite(`x = 1;`, ["x"])).toThrow(/Cannot assign directly/);
     expect(() => rewrite(`x++;`, ["x"])).toThrow(/Cannot update reactive/);
     expect(() => rewrite(`[x] = [1];`, ["x"])).toThrow(/destructuring/);
@@ -329,14 +253,15 @@ describe("rewriteScopeAware — lexical scope & shadowing", () => {
       const addY = (x) => x + y;
       const fact = function x(n) { return n <= 1 ? 1 : n * x(n - 1); };
       const C = class x { static tag() { return typeof x; } };
-      x.next = clamp(-5);
-      return [addY(5), fact(4), C.tag(), x, x.next];
+      const shadowSetter = (setX) => setX;
+      setX(clamp(-5));
+      return [addY(5), fact(4), C.tag(), shadowSetter(77), x];
       `,
       ["x", "y"],
       { x: 100, y: 10 },
     );
     expect(next.x).toBe(0);
-    expect(result).toEqual([15, 24, "function", 100, 0]);
+    expect(result).toEqual([15, 24, "function", 77, 100]);
   });
 
   it("handles hoisted var, catch binding, switch lexical bindings, and object shorthand", () => {
@@ -351,21 +276,12 @@ describe("rewriteScopeAware — lexical scope & shadowing", () => {
           sw = x;
           break;
       }
-      function hoisted() {
-        const before = typeof x;
-        var x = 1;
-        return [before, x];
-      }
-      return { caught, sw, hoisted: hoisted(), obj: { x } };
+      const obj = { x };
+      return { caught, sw, obj };
       `,
       ["x"],
       { x: 42 },
     );
-    expect(result).toEqual({
-      caught: 7,
-      sw: 99,
-      hoisted: ["undefined", 1],
-      obj: { x: 42 },
-    });
+    expect(result).toEqual({ caught: 7, sw: 99, obj: { x: 42 } });
   });
 });

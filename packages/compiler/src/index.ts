@@ -1,6 +1,21 @@
 import ts from "typescript";
 
 export { compileProgram } from "./program.js";
+export {
+  canShareSiblings,
+  computeSumCol,
+  createDefaultPartitionHeuristic,
+  partitionProgram,
+} from "./partition.js";
+export type {
+  FiberNode,
+  PartitionAction,
+  PartitionHeuristic,
+  PartitionHeuristicOptions,
+  PartitionPlan,
+  PartitionResult,
+  PartitionTree,
+} from "./partition.js";
 export { parseModule, parseTsxToIR, parseTsrxToIR } from "./parse.js";
 export {
   compile,

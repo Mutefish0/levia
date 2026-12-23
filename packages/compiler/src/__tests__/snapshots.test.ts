@@ -7,10 +7,10 @@ describe("Levia Vitest Snapshots: Compiled ESM Output & Cross-Module Whole-Progr
   it("snapshots a single component with 4-phase scheduler, prev/curr/next columns, and useResource", () => {
     const { code } = compile(
       `
-      import { useSource, useMemo, useEffect, useResource, type i32 } from "levia-js";
+      import { useState, useMemo, useEffect, useResource, type i32 } from "levia-js";
 
       export function Counter(props: { onLog: (v: number) => void }) {
-        const count = useSource<i32>(0);
+        const [count, setCount] = useState<i32>(0);
         const doubled = useMemo<i32>(() => count * 2);
 
         useEffect(() => {
@@ -28,7 +28,7 @@ describe("Levia Vitest Snapshots: Compiled ESM Output & Cross-Module Whole-Progr
           <host
             value={doubled}
             onInc={() => {
-              count.next = count + 1;
+              setCount(count + 1);
             }}
           />
         );
@@ -94,20 +94,20 @@ describe("Levia Vitest Snapshots: Compiled ESM Output & Cross-Module Whole-Progr
         }
       `,
       "src/App.tsx": `
-        import { useSource, useList, List, type i32 } from "levia-js";
+        import { useState, useList, List, type i32 } from "levia-js";
         import { Card } from "./Card";
         import { Panel } from "./Panel";
 
         type Item = { tag: i32 };
 
         export function App(props: { log: (s: string) => void }) {
-          const tick = useSource<i32>(0);
+          const [tick, setTick] = useState<i32>(0);
           const list1 = useList<Item>([{ tag: 1 }]);
           const list2 = useList<Item>([{ tag: 2 }]);
 
           return (
             <>
-              <host kind="root" onTick={() => { tick.next = tick + 1; }} />
+              <host kind="root" onTick={() => { setTick(tick + 1); }} />
               <List of={list1}>
                 {(item) => <Card id={item.id} tag={item.tag} tick={tick} log={props.log} />}
               </List>

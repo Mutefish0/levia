@@ -108,7 +108,7 @@ describe("Levia Design 2.4 & 3.3 & 5.1.5: useList, <List>, Swap Remove & DOM Ord
 
     try {
       const mod = loadSource(`
-        import { useSource, useList, useResource, List, type i32 } from "levia-js";
+        import { useState, useList, useResource, List, type i32 } from "levia-js";
 
         type CardInit = { label: i32 };
 
@@ -118,7 +118,7 @@ describe("Levia Design 2.4 & 3.3 & 5.1.5: useList, <List>, Swap Remove & DOM Ord
           onMount: (label: number) => void;
           onClean: (label: number) => void;
         }) {
-          const clicks = useSource<i32>(0);
+          const [clicks, setClicks] = useState<i32>(0);
           useResource(
             () => {
               props.onMount(props.label);
@@ -134,7 +134,7 @@ describe("Levia Design 2.4 & 3.3 & 5.1.5: useList, <List>, Swap Remove & DOM Ord
               label={props.label}
               itemId={props.id}
               clicks={clicks}
-              onClick={() => { clicks.next = clicks + 1; }}
+              onClick={() => { setClicks(clicks + 1); }}
               onDelete={() => { props.onDestroy(props.id); }}
             />
           );

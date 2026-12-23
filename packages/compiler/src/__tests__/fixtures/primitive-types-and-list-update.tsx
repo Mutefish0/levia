@@ -3,7 +3,7 @@ import {
   useEffect,
   useList,
   useMemo,
-  useSource,
+  useState,
   type Reactive,
 } from "levia-js";
 
@@ -19,11 +19,11 @@ function Row(props: {
   onSelect: (rid: number) => void;
   onRemove: (id: number) => void;
 }) {
-  const label = useSource<string>(props.initialLabel);
+  const [label, setLabel] = useState<string>(props.initialLabel);
 
   useEffect(() => {
     if (props.updateTick > 0 && props.index % 2 === 0) {
-      label.next = label + " !!!";
+      setLabel(label + " !!!");
     }
   }, [props.updateTick]);
 
@@ -41,10 +41,10 @@ function Row(props: {
 }
 
 export function App() {
-  const selected = useSource<number>(-1);
-  const updateTick = useSource<number>(0);
-  const active = useSource<boolean>(false);
-  const title = useSource<string>("Levia");
+  const [selected, setSelected] = useState<number>(-1);
+  const [updateTick, setUpdateTick] = useState<number>(0);
+  const [active, setActive] = useState<boolean>(false);
+  const [title, setTitle] = useState<string>("Levia");
   const banner = useMemo<string>(() => (active ? title + "!" : title));
   const rows = useList<RowItem>([
     { rowId: 1, label: "red table" },
@@ -56,9 +56,9 @@ export function App() {
   return (
     <div>
       <h1 id="banner">{banner}</h1>
-      <button id="toggle" onClick={() => { active.next = !active; }}>Toggle</button>
-      <button id="rename" onClick={() => { title.next = "Levia JS"; }}>Rename</button>
-      <button id="update" onClick={() => { updateTick.next = updateTick + 1; }}>Update</button>
+      <button id="toggle" onClick={() => { setActive(!active); }}>Toggle</button>
+      <button id="rename" onClick={() => { setTitle("Levia JS"); }}>Rename</button>
+      <button id="update" onClick={() => { setUpdateTick(updateTick + 1); }}>Update</button>
       <table>
         <tbody>
           <List of={rows}>
@@ -70,7 +70,7 @@ export function App() {
                 index={index}
                 updateTick={updateTick}
                 selected={selected}
-                onSelect={(rid: number) => { selected.next = rid; }}
+                onSelect={(rid: number) => { setSelected(rid); }}
                 onRemove={rows.remove}
               />
             )}

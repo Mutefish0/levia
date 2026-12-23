@@ -521,10 +521,21 @@ const __dispose_op_1 = defineOperator(() => {
     const __l3 = App_Table.cols.tick;
     const __l4 = App_Table.cols.__static_props$log;
     const __l5 = App_List0_Table.cols.__item_tag;
-    for (let __r = 0; __r < count; __r++) {
-      const __pRow = __l1[__l2[__r]];
-      if (__l0[__pRow] !== __l3[__pRow]) {
-        if (__l3[__pRow] > 0) __l4[__pRow]("upd:Card" + __l5[__r]);
+    if (App_Table.count === 1) {
+      const __r0_0 = __l0[0];
+      const __r0_1 = __l3[0];
+      const __r0_2 = __l4[0];
+      if (__r0_0 !== __r0_1) {
+        for (let __r = 0; __r < count; __r++) {
+          if (__r0_1 > 0) __r0_2("upd:Card" + __l5[__r]);
+        }
+      }
+    } else {
+      for (let __r = 0; __r < count; __r++) {
+        const __pRow = __l1[__l2[__r]];
+        if (__l0[__pRow] !== __l3[__pRow]) {
+          if (__l3[__pRow] > 0) __l4[__pRow]("upd:Card" + __l5[__r]);
+        }
       }
     }
     return;
@@ -610,10 +621,21 @@ const __dispose_op_3 = defineOperator(() => {
     const __l3 = App_Table.cols.tick;
     const __l4 = App_Table.cols.__static_props$log;
     const __l5 = App_List1_Table.cols.__item_tag;
-    for (let __r = 0; __r < count; __r++) {
-      const __pRow = __l1[__l2[__r]];
-      if (__l0[__pRow] !== __l3[__pRow]) {
-        if (__l3[__pRow] > 0) __l4[__pRow]("upd:Card" + __l5[__r]);
+    if (App_Table.count === 1) {
+      const __r0_0 = __l0[0];
+      const __r0_1 = __l3[0];
+      const __r0_2 = __l4[0];
+      if (__r0_0 !== __r0_1) {
+        for (let __r = 0; __r < count; __r++) {
+          if (__r0_1 > 0) __r0_2("upd:Card" + __l5[__r]);
+        }
+      }
+    } else {
+      for (let __r = 0; __r < count; __r++) {
+        const __pRow = __l1[__l2[__r]];
+        if (__l0[__pRow] !== __l3[__pRow]) {
+          if (__l3[__pRow] > 0) __l4[__pRow]("upd:Card" + __l5[__r]);
+        }
       }
     }
     return;

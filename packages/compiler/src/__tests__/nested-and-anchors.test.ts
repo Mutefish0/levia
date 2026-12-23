@@ -47,7 +47,7 @@ describe("Levia Design 5.1.3 / 5.1.4 / 5.1.5: Nested <List>, Branch-<List>, and 
     const cleanups: string[] = [];
 
     const mod = loadSource(`
-      import { useSource, useEffect, useList, useResource, List, type Reactive, type i32 } from "levia-js";
+      import { useState, useEffect, useList, useResource, List, type Reactive, type i32 } from "levia-js";
 
       type GroupInit = { gid: i32 };
       type ChildInit = { cid: i32 };
@@ -97,7 +97,7 @@ describe("Levia Design 5.1.3 / 5.1.4 / 5.1.5: Nested <List>, Branch-<List>, and 
       }
 
       export function App(props: { log: (s: string) => void; clean: (s: string) => void }) {
-        const tick = useSource<i32>(0);
+        const [tick, setTick] = useState<i32>(0);
         const groups = useList<GroupInit>([{ gid: 1 }, { gid: 2 }]);
 
         useEffect(() => {
@@ -106,7 +106,7 @@ describe("Levia Design 5.1.3 / 5.1.4 / 5.1.5: Nested <List>, Branch-<List>, and 
 
         return (
           <>
-            <host kind="app" onTick={() => { tick.next = tick + 1; }} />
+            <host kind="app" onTick={() => { setTick(tick + 1); }} />
             <List of={groups}>
               {(g) => (
                 <Group
@@ -160,7 +160,7 @@ describe("Levia Design 5.1.3 / 5.1.4 / 5.1.5: Nested <List>, Branch-<List>, and 
     const events: string[] = [];
 
     const mod = loadSource(`
-      import { useSource, useList, useResource, If, List, type bool, type i32 } from "levia-js";
+      import { useState, useList, useResource, If, List, type bool, type i32 } from "levia-js";
 
       type RowInit = { n: i32 };
 
@@ -175,12 +175,12 @@ describe("Levia Design 5.1.3 / 5.1.4 / 5.1.5: Nested <List>, Branch-<List>, and 
       }
 
       export function App(props: { log: (s: string) => void }) {
-        const show = useSource<bool>(true);
+        const [show, setShow] = useState<bool>(true);
         const rows = useList<RowInit>([{ n: 1 }, { n: 2 }]);
 
         return (
           <>
-            <host kind="root" onToggle={() => { show.next = !show; }} />
+            <host kind="root" onToggle={() => { setShow(!show); }} />
             <If when={show}>
               <List of={rows}>
                 {(item) => <Row n={item.n} log={props.log} />}

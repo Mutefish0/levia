@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Levia · Galaxy Benchmark</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas aria-label="Galaxy. Drag to pan, scroll to zoom."></canvas>
+    <header>
+      <nav aria-label="Framework">
+        <button data-fw="solid" aria-pressed="true">Solid.js</button>
+        <button
+          data-fw="react"
+          aria-pressed="false"
+          title="React 19 + Compiler"
+        >
+          React 19
+        </button>
+        <button data-fw="levia" aria-pressed="false">Levia</button>
+      </nav>
+      <section aria-label="Frame rate"><strong id="fps">—</strong> FPS</section>
+    </header>
+    <p id="status" role="status">Loading Solid.js…</p>
+    <a
+      class="source-link"
+      href="https://github.com/Mutefish0/levia/tree/main/examples/galaxy-bench"
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label="View Galaxy Benchmark source on GitHub (opens in a new tab)"
+      >GitHub <span aria-hidden="true">↗</span></a
+    >
+    <div class="camera">
+      <button id="minus" aria-label="Zoom out">−</button>
+      <span id="zoom">1.2×</span>
+      <button id="plus" aria-label="Zoom in">+</button>
+      <button id="home">Reset</button>
+    </div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

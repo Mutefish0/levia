@@ -34,22 +34,20 @@ declare const __leviaReactive: unique symbol;
  * 只读响应式列引用（类似指向某张 Archetype 表某列的编译期指针）：
  * - 直接读取得到本轮已提交的当前值（可参与运算，无需 .value）
  * - 可作为 useEffect 依赖，并由 useMemo 自动追踪
- * - 只读，无 .next / .update
  */
 export type Reactive<T extends ScalarValue> = T & {
   readonly [__leviaReactive]: T;
 };
 
 /**
- * 顶层可写数据源（useSource<T> 返回值）：
- * - 是 Reactive<T> 的子类型（可直接传给期望 Reactive<T> 的子组件或 useEffect 依赖）
- * - 通过 .next 暂存下一轮提交的值（受块级词法读写权限约束）
- * - 通过 .update(fn) 对最新暂存值做增量更新（不授予 .next 读取权限）
+ * 状态写入函数（useState<T> 返回元组的第二项）：
+ * - `setValue(next)` 将值暂存到下一轮提交（直接覆盖）
+ * - `setValue((staged) => ...)` 基于当前最新暂存值做增量更新
+ * - 直接调用或跨组件 / Context 透传时零闭包展开；逃逸给外部 API 时按需每行缓存一次并保持 `===` 引用稳定
  */
-export type Source<T extends ScalarValue> = Reactive<T> & {
-  next: T;
-  update(fn: (prev: T) => T): void;
-};
+export type StateSetter<T extends ScalarValue> = (
+  next: T | ((staged: T) => T),
+) => void;
 
 export type AnyReactive =
   | Reactive<boolean>
@@ -88,13 +86,13 @@ export interface ListController<T extends ListItemConstraint>
 }
 
 /**
- * 编译期原语：声明本地定宽数据源列。
+ * 编译期原语：声明本地定宽状态列，返回 [当前已提交值, 写入函数]。
  */
-export function useSource<T extends ScalarValue>(
+export function useState<T extends ScalarValue>(
   _initialValue: T,
-): Source<T> {
+): [Reactive<T>, StateSetter<T>] {
   throw new Error(
-    "[Levia] useSource<T>() is a compile-time primitive and must be compiled by @levia/compiler.",
+    "[Levia] useState<T>() is a compile-time primitive and must be compiled by @levia/compiler.",
   );
 }
 

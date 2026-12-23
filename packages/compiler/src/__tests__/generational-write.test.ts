@@ -5,14 +5,14 @@ import { loadSource } from "./compiled-module.ts";
 describe("Levia Generational Write Safety", () => {
   it("drops stale callbacks after unmount and slot reuse, while allowing fresh callbacks", () => {
     const mod = loadSource(`
-      import { useSource, type i32 } from "levia-js";
+      import { useState, type i32 } from "levia-js";
 
       export function Counter() {
-        const count = useSource<i32>(0);
+        const [count, setCount] = useState<i32>(0);
         return (
           <host
             count={count}
-            onInc={() => { count.next = count + 1; }}
+            onInc={() => { setCount(count + 1); }}
           />
         );
       }

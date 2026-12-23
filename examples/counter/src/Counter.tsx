@@ -1,8 +1,8 @@
 /** @jsxImportSource @levia/dom */
-import { useMemo, useSource } from "levia-js";
+import { useMemo, useState } from "levia-js";
 
 export function Counter() {
-  const count = useSource<number>(0);
+  const [count, setCount] = useState<number>(0);
   const doubled = useMemo<number>(() => count * 2);
 
   return (
@@ -13,7 +13,7 @@ export function Counter() {
       <div className="actions">
         <button
           onClick={() => {
-            count.next = count + 1;
+            setCount(count + 1);
           }}
         >
           Increment
@@ -21,7 +21,7 @@ export function Counter() {
         <button
           className="secondary"
           onClick={() => {
-            count.next = 0;
+            setCount(0);
           }}
         >
           Reset

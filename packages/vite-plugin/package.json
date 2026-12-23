@@ -1,6 +1,6 @@
 {
   "name": "@levia/vite-plugin",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Vite plugin for Levia whole-program TSX compilation, pluggable backends, and HMR.",
   "license": "MIT",
   "homepage": "https://github.com/Mutefish0/levia#readme",

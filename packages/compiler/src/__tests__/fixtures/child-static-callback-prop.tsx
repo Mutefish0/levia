@@ -1,4 +1,4 @@
-import { List, useList, useMemo, useSource, type i32 } from "levia-js";
+import { List, useList, useMemo, useState, type i32 } from "levia-js";
 
 type Item = { n: i32 };
 
@@ -11,7 +11,7 @@ function Button(props: { id: string; title: string; onClick: () => void }) {
 }
 
 function ScaledCounter(props: { factor: i32 }) {
-  const base = useSource<i32>(props.factor * 2);
+  const [base, setBase] = useState<i32>(props.factor * 2);
   const doubled = useMemo<i32>(() => base * props.factor);
   return <span id="scaled">{doubled}</span>;
 }
@@ -25,16 +25,16 @@ function Row(props: { n: i32; step: i32; onPick: (v: i32) => void }) {
 }
 
 export function App(props: { onDone: (v: i32) => void }) {
-  const count = useSource<i32>(0);
+  const [count, setCount] = useState<i32>(0);
   const factor = 3;
   const step = 10;
   const rows = useList<Item>([{ n: 1 }, { n: 2 }]);
 
   const inc = () => {
-    count.next = count + 1;
+    setCount(count + 1);
   };
   const pick = (v: i32) => {
-    count.next = v;
+    setCount(v);
   };
   const finish = () => {
     props.onDone(count);

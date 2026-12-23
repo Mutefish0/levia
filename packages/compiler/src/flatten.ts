@@ -30,6 +30,8 @@ import {
   branchGenCol,
   coerceExpr,
   formatColRead,
+  makeAncestorIdExpr as planMakeAncestorIdExpr,
+  makeRowAccessExpr as planMakeRowAccessExpr,
   type ColumnRef,
   type FlattenedBranch,
   type FlattenedResource,
@@ -115,6 +117,12 @@ export function flattenProgram(
 
   const tables: TableSpec[] = [];
   const segments: SystemSegment[] = [];
+  const setterInitHooks: Array<{
+    table: TableSpec;
+    colName: string;
+    bucket: string[];
+    insertAt: number;
+  }> = [];
   let uidCounter = 0;
 
   function createTable(opts: {
@@ -149,6 +157,7 @@ export function flattenProgram(
       hosts: [],
       resources: [],
       staticCols: new Set(),
+      ancestorIdCols: new Set(),
       segmentIndices: [],
     };
     tables.push(t);
@@ -186,6 +195,8 @@ export function flattenProgram(
     destructuredContexts?: Map<string, PropBinding>;
     /** Local reactive name -> ColumnRef (atomic or memo on this table) */
     localReactive: Map<string, ColumnRef>;
+    /** Local state setter name -> local atomic state name */
+    localSetters: Map<string, string>;
     /** Local list name -> colName & owner table */
     localLists: Map<string, { tableIdx: number; colName: string; decl: ListDeclIR }>;
     /** Local resource handle name -> colName & owner table (read-only ref col) */
@@ -208,26 +219,14 @@ export function flattenProgram(
     idVar: string,
     nested: boolean,
   ): string {
-    if (targetTableIdx === fromTableIdx) {
-      return nested
-        ? idVar
-        : `${tables[fromTableIdx].archVar}.rowToId[${rowVar}]`;
-    }
-    let curTableIdx = fromTableIdx;
-    let curRow = nested
-      ? `${tables[fromTableIdx].archVar}.idToRow[${idVar}]`
-      : rowVar;
-    let pidExpr = idVar;
-    while (curTableIdx !== targetTableIdx) {
-      const curTable = tables[curTableIdx];
-      const pIdx = curTable.parentTableIdx!;
-      pidExpr = `${curTable.archVar}.cols.__parentId[${curRow}]`;
-      curTableIdx = pIdx;
-      if (curTableIdx !== targetTableIdx) {
-        curRow = `${tables[curTableIdx].archVar}.idToRow[${pidExpr}]`;
-      }
-    }
-    return pidExpr;
+    return planMakeAncestorIdExpr(
+      tables,
+      targetTableIdx,
+      fromTableIdx,
+      rowVar,
+      idVar,
+      nested,
+    );
   }
 
   function makeRowAccessExpr(
@@ -238,27 +237,15 @@ export function flattenProgram(
     idVar: string,
     nested: boolean,
   ): string {
-    const targetTable = tables[targetTableIdx];
-    if (targetTableIdx === fromTableIdx) {
-      if (nested) {
-        return `${targetTable.archVar}.cols.${colName}[${targetTable.archVar}.idToRow[${idVar}]]`;
-      }
-      return `${targetTable.archVar}.cols.${colName}[${rowVar}]`;
-    }
-    // Cross-table access: walk __parentId chain from fromTableIdx up to targetTableIdx
-    let curTableIdx = fromTableIdx;
-    let curRow = nested
-      ? `${tables[fromTableIdx].archVar}.idToRow[${idVar}]`
-      : rowVar;
-    while (curTableIdx !== targetTableIdx) {
-      const curTable = tables[curTableIdx];
-      const pIdx = curTable.parentTableIdx!;
-      const pTable = tables[pIdx];
-      const pidExpr = `${curTable.archVar}.cols.__parentId[${curRow}]`;
-      curRow = `${pTable.archVar}.idToRow[${pidExpr}]`;
-      curTableIdx = pIdx;
-    }
-    return `${targetTable.archVar}.cols.${colName}[${curRow}]`;
+    return planMakeRowAccessExpr(
+      tables,
+      targetTableIdx,
+      fromTableIdx,
+      colName,
+      rowVar,
+      idVar,
+      nested,
+    );
   }
 
   function rewriteInScope(
@@ -298,8 +285,41 @@ export function flattenProgram(
       ...(scope.loopItem ? [scope.loopItem.itemName] : []),
       ...(scope.loopItem?.indexName ? [scope.loopItem.indexName] : []),
     ]);
+    const setterVars = new Map<string, string>();
+    const setterRefMap = new Map<string, ColumnRef>();
+    for (const [setterName, stateName] of scope.localSetters) {
+      const ref = scope.localReactive.get(stateName);
+      if (ref && ref.kind === "atomic") {
+        setterVars.set(setterName, stateName);
+        setterRefMap.set(stateName, ref);
+      }
+    }
+    if (scope.propsDestructured) {
+      for (const [localName, propKey] of Object.entries(scope.propsDestructured)) {
+        const b = scope.propBindings.get(propKey);
+        if (b?.kind === "setter" && b.colRef) {
+          const key = `__setter_prop_${localName}`;
+          setterVars.set(localName, key);
+          setterRefMap.set(key, b.colRef);
+          reactiveVars.delete(localName);
+        }
+      }
+    }
+    if (scope.destructuredContexts) {
+      for (const [localName, b] of scope.destructuredContexts) {
+        if (b.kind === "setter" && b.colRef) {
+          const key = `__setter_ctx_${localName}`;
+          setterVars.set(localName, key);
+          setterRefMap.set(key, b.colRef);
+          reactiveVars.delete(localName);
+        }
+      }
+    }
     if (opts.shadowNames) {
-      for (const s of opts.shadowNames) reactiveVars.delete(s);
+      for (const s of opts.shadowNames) {
+        reactiveVars.delete(s);
+        setterVars.delete(s);
+      }
     }
     const readonlyVars = new Set<string>([
       ...scope.localResources.keys(),
@@ -320,6 +340,21 @@ export function flattenProgram(
       if (!depsMap.has(key)) depsMap.set(key, ref);
     }
 
+    function emitSetterValueForRef(ref: ColumnRef, nested: boolean): string {
+      const targetTable = tables[ref.tableIdx];
+      const setterCol = `__setter_${ref.colName}`;
+      targetTable.staticCols.add(setterCol);
+      if (nested) usesId = true;
+      return makeRowAccessExpr(
+        ref.tableIdx,
+        scope.table.index,
+        setterCol,
+        opts.rowVar,
+        opts.idVar,
+        nested,
+      );
+    }
+
     function emitPropBindingAccess(
       binding: PropBinding,
       nested: boolean,
@@ -336,6 +371,9 @@ export function flattenProgram(
           nested,
         );
         return formatColRead(acc, binding.colRef.type);
+      }
+      if (binding.kind === "setter" && binding.colRef) {
+        return emitSetterValueForRef(binding.colRef, nested);
       }
       if (binding.emitAccess) {
         if (nested) usesId = true;
@@ -476,25 +514,6 @@ export function flattenProgram(
       return name;
     }
 
-    function emitReadNext(name: string, nested: boolean): string {
-      const ref = scope.localReactive.get(name);
-      if (!ref || ref.kind !== "atomic") {
-        throw new Error(
-          `[Levia] "${name}" is read-only and has no ".next" handle.`,
-        );
-      }
-      if (nested) usesId = true;
-      const acc = makeRowAccessExpr(
-        ref.tableIdx,
-        scope.table.index,
-        `${ref.colName}__next`,
-        opts.rowVar,
-        opts.idVar,
-        nested,
-      );
-      return formatColRead(acc, ref.type);
-    }
-
     const activeGuard = opts.branchGuard ?? scope.guard;
 
     function emitCheckedExternalCall(
@@ -525,20 +544,17 @@ export function flattenProgram(
 
     function emitAssign(
       name: string,
-      op: string,
+      _op: string,
       rhs: string,
       writeCtx: WriteContext,
     ): string {
-      const ref = scope.localReactive.get(name);
+      const ref = setterRefMap.get(name) ?? scope.localReactive.get(name);
       if (!ref || ref.kind !== "atomic") {
         throw new Error(`[Levia] Cannot write to read-only value "${name}".`);
       }
       const targetTable = tables[ref.tableIdx];
       const inline = writeCtx === "pipeline";
-      const valExpr =
-        op === "="
-          ? rhs
-          : `${emitReadNext(name, !inline)} ${op.slice(0, -1)} (${rhs})`;
+      const valExpr = rhs;
       if (inline) {
         const nextAcc = makeRowAccessExpr(
           ref.tableIdx,
@@ -577,7 +593,7 @@ export function flattenProgram(
       fnCode: string,
       writeCtx: WriteContext,
     ): string {
-      const ref = scope.localReactive.get(name);
+      const ref = setterRefMap.get(name) ?? scope.localReactive.get(name);
       if (!ref || ref.kind !== "atomic") {
         throw new Error(`[Levia] Cannot update read-only value "${name}".`);
       }
@@ -616,8 +632,42 @@ export function flattenProgram(
       );
     }
 
+    function resolveMemberSetter(
+      objName: string,
+      propName: string,
+    ): string | undefined {
+      if (scope.propsParam && objName === scope.propsParam) {
+        const b = scope.propBindings.get(propName);
+        if (b?.kind === "setter" && b.colRef) {
+          const key = `__setter_mprop_${propName}`;
+          setterRefMap.set(key, b.colRef);
+          return key;
+        }
+      }
+      const ctxMap = scope.contextVars?.get(objName);
+      if (ctxMap) {
+        const b = ctxMap.get(propName);
+        if (b?.kind === "setter" && b.colRef) {
+          const key = `__setter_mctx_${objName}_${propName}`;
+          setterRefMap.set(key, b.colRef);
+          return key;
+        }
+      }
+      return undefined;
+    }
+
+    function emitSetterValue(key: string, nested: boolean): string {
+      const ref = setterRefMap.get(key) ?? scope.localReactive.get(key);
+      if (!ref || ref.kind !== "atomic") {
+        throw new Error(`[Levia] Unknown state setter "${key}".`);
+      }
+      return emitSetterValueForRef(ref, nested);
+    }
+
     const res = rewriteScopeAware(ast, text, {
       reactiveVars,
+      setterVars,
+      resolveMemberSetter,
       readonlyVars,
       mutableLocals,
       propsName: scope.propsParam,
@@ -629,9 +679,9 @@ export function flattenProgram(
       nextPolicyContext: opts.nextPolicyContext,
       forbidMutableLocalsContext: opts.forbidMutableLocalsContext,
       emitRead,
-      emitReadNext,
       emitAssign,
       emitUpdateFn,
+      emitSetterValue,
       emitField(objName, propKey, nested) {
         // Loop item field access: item.id / item.x
         if (scope.loopItem && objName === scope.loopItem.itemName) {
@@ -807,7 +857,7 @@ export function flattenProgram(
         }
       }
       throw new Error(
-        `[Levia] Reactive prop "${propName}" on <${childCompName}> cannot accept expression "${trimmed}". Pass a useSource, useMemo, or Reactive<T> prop directly.`,
+        `[Levia] Reactive prop "${propName}" on <${childCompName}> cannot accept expression "${trimmed}". Pass a useState, useMemo, or Reactive<T> prop directly.`,
       );
     }
 
@@ -876,15 +926,59 @@ export function flattenProgram(
       }
     }
 
+    // Zero-closure setter prop forwarding across component & <List> / Context boundaries
+    const directSetterState = parentScope.localSetters.get(trimmed);
+    if (directSetterState) {
+      const colRef = parentScope.localReactive.get(directSetterState);
+      if (colRef && colRef.kind === "atomic") {
+        return {
+          kind: "setter",
+          colRef,
+          parentExpr: "",
+          parentMountExpr: "",
+          mutatesState: true,
+        };
+      }
+    }
+    if (
+      parentScope.propsParam &&
+      trimmed.startsWith(`${parentScope.propsParam}.`)
+    ) {
+      const key = trimmed.slice(parentScope.propsParam.length + 1);
+      if (/^\w+$/.test(key)) {
+        const gp = parentScope.propBindings.get(key);
+        if (gp?.kind === "setter" && gp.colRef) return gp;
+      }
+    }
+    const setterDestPropKey = parentScope.propsDestructured?.[trimmed];
+    if (setterDestPropKey !== undefined) {
+      const gp = parentScope.propBindings.get(setterDestPropKey);
+      if (gp?.kind === "setter" && gp.colRef) return gp;
+    }
+    const setterDestCtx = parentScope.destructuredContexts?.get(trimmed);
+    if (setterDestCtx?.kind === "setter" && setterDestCtx.colRef) {
+      return setterDestCtx;
+    }
+    const setterDotIdx = trimmed.indexOf(".");
+    if (setterDotIdx > 0 && parentScope.contextVars) {
+      const objName = trimmed.slice(0, setterDotIdx);
+      const fieldName = trimmed.slice(setterDotIdx + 1);
+      const ctxBinding = parentScope.contextVars.get(objName)?.get(fieldName);
+      if (ctxBinding?.kind === "setter" && ctxBinding.colRef) {
+        return ctxBinding;
+      }
+    }
+
     const trace = traceCallChain(
       trimmed,
       "expr",
       parentCallGraph,
       parentReactiveNames,
       parentListNames,
+      parentScope.localSetters,
     );
     const mutatesState =
-      trace.nextViolations.length > 0 || trace.listViolations.length > 0;
+      trace.setterViolations.length > 0 || trace.listViolations.length > 0;
 
     // Special case: passing list.remove directly (shared function reference)
     const memberAccess = extractMemberAccess(trimmed);
@@ -1149,6 +1243,7 @@ export function flattenProgram(
     nextAncestors.add(comp.name);
 
     const localReactive = new Map<string, ColumnRef>();
+    const localSetters = new Map<string, string>();
     const localLists = new Map<string, { tableIdx: number; colName: string; decl: ListDeclIR }>();
     const localResources = new Map<string, { tableIdx: number; colName: string }>();
     const localStatics = new Map<string, { tableIdx: number; colName: string; mutable: boolean }>();
@@ -1171,6 +1266,9 @@ export function flattenProgram(
         type: a.type,
         kind: "atomic",
       });
+      if (a.setterName) {
+        localSetters.set(a.setterName, a.name);
+      }
     }
     for (const m of comp.memos) {
       const colName = `${prefix}${m.name}`;
@@ -1233,6 +1331,7 @@ export function flattenProgram(
       ...(contextVars.size > 0 ? { contextVars } : {}),
       ...(destructuredContexts.size > 0 ? { destructuredContexts } : {}),
       localReactive,
+      localSetters,
       localLists,
       localResources,
       localStatics,
@@ -1254,9 +1353,25 @@ export function flattenProgram(
       checkNoTopLevelListCalls(code, allListNames);
     }
 
-    const callGraph = buildCallGraph(initStmtCodes, allReactiveNames, allListNames);
+    const callGraph = buildCallGraph(
+      initStmtCodes,
+      allReactiveNames,
+      allListNames,
+      localSetters,
+    );
 
     // 1. Expand init steps in source order
+    const setterInitInsertAt = getInitBucket(initialSeg, guard).length;
+    for (const a of comp.atomics) {
+      if (a.setterName) {
+        setterInitHooks.push({
+          table,
+          colName: `${prefix}${a.name}`,
+          bucket: getInitBucket(initialSeg, guard),
+          insertAt: setterInitInsertAt,
+        });
+      }
+    }
     const directMountLocals = new Set<string>();
     const declaredMemos = new Set<string>();
     const memoAnalyzed = new Map<number, FlattenedHookStep>();
@@ -1325,12 +1440,13 @@ export function flattenProgram(
           callGraph,
           allReactiveNames,
           allListNames,
+          localSetters,
         );
-        if (trace.nextViolations.length > 0) {
-          const v = trace.nextViolations[0];
+        if (trace.setterViolations.length > 0) {
+          const v = trace.setterViolations[0];
           const via = v.via ? ` via "${v.via}()"` : "";
           throw new Error(
-            `[Levia] useMemo "${m.name}" cannot access "${v.varName}${v.kind}"${via}.`,
+            `[Levia] useMemo "${m.name}" cannot call "${v.setterName}()"${via}.`,
           );
         }
         const sysRes = rewriteInScope(m.expr, "expr", scope, {
@@ -1492,12 +1608,13 @@ export function flattenProgram(
           callGraph,
           allReactiveNames,
           allListNames,
+          localSetters,
         );
-        if (disposeTrace.nextViolations.length > 0) {
-          const v = disposeTrace.nextViolations[0];
+        if (disposeTrace.setterViolations.length > 0) {
+          const v = disposeTrace.setterViolations[0];
           const via = v.via ? ` via "${v.via}()"` : "";
           throw new Error(
-            `[Levia] useResource() dispose cannot access "${v.varName}${v.kind}"${via}.`,
+            `[Levia] useResource() dispose cannot call "${v.setterName}()"${via}.`,
           );
         }
         if (disposeTrace.listViolations.length > 0) {
@@ -1870,6 +1987,7 @@ export function flattenProgram(
         ? { destructuredContexts: parentScope.destructuredContexts }
         : {}),
       localReactive: parentScope.localReactive,
+      localSetters: parentScope.localSetters,
       localLists: parentScope.localLists,
       localResources: parentScope.localResources,
       localStatics: parentScope.localStatics,
@@ -2054,6 +2172,19 @@ export function flattenProgram(
     pendingLoops,
     new Map(),
   );
+
+  // Splice per-row cached setter initializations ONLY for setters that actually escaped as values
+  for (let i = setterInitHooks.length - 1; i >= 0; i--) {
+    const h = setterInitHooks[i];
+    const setterCol = `__setter_${h.colName}`;
+    if (h.table.staticCols.has(setterCol)) {
+      h.bucket.splice(
+        h.insertAt,
+        0,
+        `${h.table.archVar}.cols.${setterCol}[__r] = (__v) => typeof __v === "function" ? ${h.table.name}_update_${h.colName}(__id, __myGen, __v) : ${h.table.name}_set_${h.colName}(__id, __myGen, __v);`,
+      );
+    }
+  }
 
   // Compute DOM anchor host for each <For> table and guarded <If> host
   for (const t of tables) {

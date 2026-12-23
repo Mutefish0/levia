@@ -6,7 +6,7 @@ describe("@levia/dom/compiler: zero-overhead DOM CompilerBackend", () => {
   it("emits compile-time HTML templates, direct DOM writes, $$click delegation, and zero HostAdapter calls", () => {
     const { code } = compile(
       `
-      import { useList, useSource, List, type i32 } from "levia-js";
+      import { useList, useState, List, type i32 } from "levia-js";
 
       type RowItem = { n: i32 };
 
@@ -22,7 +22,7 @@ describe("@levia/dom/compiler: zero-overhead DOM CompilerBackend", () => {
       }
 
       export function App() {
-        const selected = useSource<i32>(0);
+        const [selected, setSelected] = useState<i32>(0);
         const rows = useList<RowItem>([]);
         return (
           <table>
@@ -34,7 +34,7 @@ describe("@levia/dom/compiler: zero-overhead DOM CompilerBackend", () => {
                     n={it.n}
                     selected={selected}
                     onSelect={(v) => {
-                      selected.next = v;
+                      setSelected(v);
                     }}
                   />
                 )}
@@ -74,7 +74,7 @@ describe("@levia/dom/compiler: zero-overhead DOM CompilerBackend", () => {
 
     const { code } = compile(
       `
-      import { useList, useSource, List } from "levia-js";
+      import { useList, useState, List } from "levia-js";
 
       function Row(props: { label: string }) {
         return (
@@ -85,12 +85,12 @@ describe("@levia/dom/compiler: zero-overhead DOM CompilerBackend", () => {
       }
 
       export function App() {
-        const count = useSource<number>(0);
+        const [count, setCount] = useState<number>(0);
         const rows = useList<{ label: string }>([]);
         return (
           <div className="container">
             <h1>Levia</h1>
-            <button id="inc" onClick={() => { count.next = count + 1; }}>Inc</button>
+            <button id="inc" onClick={() => { setCount(count + 1); }}>Inc</button>
             <table>
               <tbody>
                 <List of={rows}>{(it) => <Row label={it.label} />}</List>
@@ -141,7 +141,7 @@ describe("@levia/dom/compiler: zero-overhead DOM CompilerBackend", () => {
 
     const { code } = compile(
       `
-      import { useSource } from "levia-js";
+      import { useState } from "levia-js";
 
       function Button(props: { id: string; title: string; onClick: () => void }) {
         return <button id={props.id} type="button" onClick={props.onClick}>{props.title}</button>;
@@ -152,10 +152,10 @@ describe("@levia/dom/compiler: zero-overhead DOM CompilerBackend", () => {
       }
 
       export function App() {
-        const count = useSource<number>(0);
+        const [count, setCount] = useState<number>(0);
         return (
           <div className="container">
-            <Toolbar actionId="run" actionLabel="Create 1,000 rows" onAction={() => { count.next = count + 1; }} />
+            <Toolbar actionId="run" actionLabel="Create 1,000 rows" onAction={() => { setCount(count + 1); }} />
           </div>
         );
       }

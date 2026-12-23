@@ -7,6 +7,10 @@ import type {
   ParsedModule,
   ProjectLoader,
 } from "./ir.js";
+import type {
+  PartitionHeuristic,
+  PartitionHeuristicOptions,
+} from "./partition.js";
 import { parseModule } from "./parse.js";
 import { compileProgram } from "./program.js";
 
@@ -152,6 +156,7 @@ export function compileProjectFromLoader(
 
   const prelude = transpilePrelude(allModuleStatements);
   const result = compileProgram(allComponents, entryDefaultCompName, {
+    partitionHeuristic: loader.partitionHeuristic,
     backend: loader.backend,
     extraRuntimeImports,
     prelude,
@@ -195,7 +200,10 @@ export function compileProject(
 export function compile(
   source: string,
   filename = "component.tsx",
-  options?: { backend?: CompilerBackend },
+  options?: {
+    backend?: CompilerBackend;
+    partitionHeuristic?: PartitionHeuristic | PartitionHeuristicOptions | false;
+  },
 ): CompileResult {
   const parsed = parseModule(source, filename);
   if (parsed.components.length === 0) {
@@ -209,6 +217,7 @@ export function compile(
   const prelude = transpilePrelude(allModuleStmts);
 
   return compileProgram(parsed.components, undefined, {
+    partitionHeuristic: options?.partitionHeuristic,
     backend: options?.backend,
     extraRuntimeImports: parsed.extraRuntimeImports,
     prelude,

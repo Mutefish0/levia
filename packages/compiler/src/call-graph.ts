@@ -7,7 +7,7 @@ export interface LocalFnSummary {
   name: string;
   directReactiveReads: Set<string>;
   directFnRefs: Set<string>;
-  nextViolations: Array<{ varName: string; kind: ".next" | ".update" }>;
+  setterViolations: Array<{ setterName: string; varName: string }>;
   listViolations: Array<{ listName: string; method: string }>;
 }
 
@@ -17,7 +17,7 @@ export interface CallGraph {
 
 export interface TraceResult {
   reactiveReads: Set<string>;
-  nextViolations: Array<{ varName: string; kind: ".next" | ".update"; via?: string }>;
+  setterViolations: Array<{ setterName: string; varName: string; via?: string }>;
   listViolations: Array<{ listName: string; method: string; via?: string }>;
 }
 
@@ -32,11 +32,12 @@ function scanAstNode(
   reactiveVars: ReadonlySet<string>,
   localFnNames: ReadonlySet<string>,
   listVars: ReadonlySet<string>,
+  setterVars: ReadonlyMap<string, string>,
   ownerScope: Scope | null,
 ): {
   directReactiveReads: Set<string>;
   directFnRefs: Set<string>;
-  nextViolations: Array<{ varName: string; kind: ".next" | ".update" }>;
+  setterViolations: Array<{ setterName: string; varName: string }>;
   listViolations: Array<{ listName: string; method: string }>;
 } {
   const analyzed = analyze(ast);
@@ -46,7 +47,7 @@ function scanAstNode(
 
   const directReactiveReads = new Set<string>();
   const directFnRefs = new Set<string>();
-  const nextViolations: Array<{ varName: string; kind: ".next" | ".update" }> = [];
+  const setterViolations: Array<{ setterName: string; varName: string }> = [];
   const listViolations: Array<{ listName: string; method: string }> = [];
 
   function isOuter(name: string, scope: Scope): boolean {
@@ -57,7 +58,7 @@ function scanAstNode(
     enter(node: any, parent: any) {
       if (!node || typeof node.type !== "string") return;
 
-      // Track reactive .next access
+      // Track list mutating method calls
       if (
         node.type === "MemberExpression" &&
         !node.computed &&
@@ -66,18 +67,6 @@ function scanAstNode(
       ) {
         const objName: string = node.object.name;
         const propName: string = node.property.name;
-        if (reactiveVars.has(objName) && isOuter(objName, currentScope)) {
-          if (propName === "next") {
-            nextViolations.push({ varName: objName, kind: ".next" });
-            this.skip();
-            return;
-          }
-          if (propName === "update") {
-            nextViolations.push({ varName: objName, kind: ".update" });
-            this.skip();
-            return;
-          }
-        }
         if (
           listVars.has(objName) &&
           LIST_MUTATING_METHODS.has(propName) &&
@@ -85,6 +74,18 @@ function scanAstNode(
         ) {
           listViolations.push({ listName: objName, method: propName });
         }
+      }
+
+      if (
+        node.type === "CallExpression" &&
+        node.callee?.type === "Identifier" &&
+        setterVars.has(node.callee.name) &&
+        isOuter(node.callee.name, currentScope)
+      ) {
+        setterViolations.push({
+          setterName: node.callee.name,
+          varName: setterVars.get(node.callee.name)!,
+        });
       }
 
       if (
@@ -116,7 +117,7 @@ function scanAstNode(
   return {
     directReactiveReads,
     directFnRefs,
-    nextViolations,
+    setterViolations,
     listViolations,
   };
 }
@@ -125,6 +126,7 @@ export function buildCallGraph(
   initStatements: ReadonlyArray<string>,
   reactiveVars: ReadonlySet<string>,
   listVars: ReadonlySet<string> = new Set(),
+  setterVars: ReadonlyMap<string, string> = new Map(),
 ): CallGraph {
   const fnNodes = new Map<string, any>();
 
@@ -161,6 +163,7 @@ export function buildCallGraph(
       reactiveVars,
       localFnNames,
       listVars,
+      setterVars,
       null,
     );
     functions.set(fnName, {
@@ -178,14 +181,22 @@ export function traceCallChain(
   graph: CallGraph,
   reactiveVars: ReadonlySet<string>,
   listVars: ReadonlySet<string> = new Set(),
+  setterVars: ReadonlyMap<string, string> = new Map(),
 ): TraceResult {
   const ast = parseSnippet(source, kind);
   const localFnNames = new Set(graph.functions.keys());
-  const root = scanAstNode(ast, reactiveVars, localFnNames, listVars, null);
+  const root = scanAstNode(
+    ast,
+    reactiveVars,
+    localFnNames,
+    listVars,
+    setterVars,
+    null,
+  );
 
   const reactiveReads = new Set<string>(root.directReactiveReads);
-  const nextViolations: TraceResult["nextViolations"] = [
-    ...root.nextViolations,
+  const setterViolations: TraceResult["setterViolations"] = [
+    ...root.setterViolations,
   ];
   const listViolations: TraceResult["listViolations"] = [
     ...root.listViolations,
@@ -205,8 +216,8 @@ export function traceCallChain(
     for (const r of summary.directReactiveReads) {
       reactiveReads.add(r);
     }
-    for (const v of summary.nextViolations) {
-      nextViolations.push({ ...v, via: fnName });
+    for (const v of summary.setterViolations) {
+      setterViolations.push({ ...v, via: fnName });
     }
     for (const v of summary.listViolations) {
       listViolations.push({ ...v, via: fnName });
@@ -218,5 +229,5 @@ export function traceCallChain(
     }
   }
 
-  return { reactiveReads, nextViolations, listViolations };
+  return { reactiveReads, setterViolations, listViolations };
 }

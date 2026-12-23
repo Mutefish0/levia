@@ -1,5 +1,5 @@
 /** @jsxImportSource @levia/dom */
-import { useSource } from "levia-js";
+import { useState } from "levia-js";
 import { ThemeCtx } from "./theme.ts";
 import { Panel } from "./Panel.tsx";
 
@@ -11,11 +11,11 @@ function nextAccent(cur: string): string {
 }
 
 export function App() {
-  const mode = useSource<string>("dark");
-  const accent = useSource<string>(ACCENTS[0]);
+  const [mode, setMode] = useState<string>("dark");
+  const [accent, setAccent] = useState<string>(ACCENTS[0]);
 
-  const scopedMode = useSource<string>("light");
-  const scopedAccent = useSource<string>(ACCENTS[2]);
+  const [scopedMode, setScopedMode] = useState<string>("light");
+  const [scopedAccent, setScopedAccent] = useState<string>(ACCENTS[2]);
 
   return (
     <div className="layout">
@@ -24,10 +24,10 @@ export function App() {
         accent={accent}
         fontSize={14}
         onToggleMode={() => {
-          mode.next = mode === "dark" ? "light" : "dark";
+          setMode(mode === "dark" ? "light" : "dark");
         }}
         onCycleAccent={() => {
-          accent.next = nextAccent(accent);
+          setAccent(nextAccent(accent));
         }}
       >
         <Panel title="Root Theme Provider" />
@@ -37,10 +37,10 @@ export function App() {
           accent={scopedAccent}
           fontSize={16}
           onToggleMode={() => {
-            scopedMode.next = scopedMode === "dark" ? "light" : "dark";
+            setScopedMode(scopedMode === "dark" ? "light" : "dark");
           }}
           onCycleAccent={() => {
-            scopedAccent.next = nextAccent(scopedAccent);
+            setScopedAccent(nextAccent(scopedAccent));
           }}
         >
           <Panel title="Nested Shadowing Provider" />

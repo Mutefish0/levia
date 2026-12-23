@@ -6,11 +6,11 @@ import { loadSource } from "./compiled-module.ts";
 describe("Levia Design 4.2.1: Memo Semantic Dependency Tracking", () => {
   it("tracks dependencies across multi-level helper function call chains", () => {
     const mod = loadSource(`
-      import { useSource, useMemo, type i32 } from "levia-js";
+      import { useState, useMemo, type i32 } from "levia-js";
 
       export function Calc() {
-        const a = useSource<i32>(1);
-        const b = useSource<i32>(2);
+        const [a, setA] = useState<i32>(1);
+        const [b, setB] = useState<i32>(2);
 
         function readA() {
           return a * 10;
@@ -22,8 +22,8 @@ describe("Levia Design 4.2.1: Memo Semantic Dependency Tracking", () => {
         return (
           <host
             total={total}
-            onSetA={(v: number) => { a.next = v; }}
-            onSetB={(v: number) => { b.next = v; }}
+            onSetA={(v: number) => { setA(v); }}
+            onSetB={(v: number) => { setB(v); }}
           />
         );
       }
@@ -44,11 +44,11 @@ describe("Levia Design 4.2.1: Memo Semantic Dependency Tracking", () => {
   it("respects lexical shadowing in helper functions and deduplicates repeated reads", () => {
     let runs = 0;
     const mod = loadSource(`
-      import { useSource, useMemo, type i32 } from "levia-js";
+      import { useState, useMemo, type i32 } from "levia-js";
 
       export function Shadow(props: { onRun: () => void }) {
-        const a = useSource<i32>(1);
-        const b = useSource<i32>(10);
+        const [a, setA] = useState<i32>(1);
+        const [b, setB] = useState<i32>(10);
 
         function helper(a: number) {
           // parameter 'a' shadows reactive 'a'; only reads reactive 'b'
@@ -63,8 +63,8 @@ describe("Levia Design 4.2.1: Memo Semantic Dependency Tracking", () => {
         return (
           <host
             res={res}
-            onSetA={(v: number) => { a.next = v; }}
-            onSetB={(v: number) => { b.next = v; }}
+            onSetA={(v: number) => { setA(v); }}
+            onSetB={(v: number) => { setB(v); }}
           />
         );
       }
@@ -90,17 +90,17 @@ describe("Levia Design 4.2.1: Memo Semantic Dependency Tracking", () => {
   it("stops dependency tracking at upstream Memo result: skips downstream recompute when Memo value is unchanged", () => {
     let downstreamRuns = 0;
     const mod = loadSource(`
-      import { useSource, useMemo, type i32 } from "levia-js";
+      import { useState, useMemo, type i32 } from "levia-js";
 
       export function Chain(props: { onDownstream: () => void }) {
-        const n = useSource<i32>(2);
+        const [n, setN] = useState<i32>(2);
         const parity = useMemo<i32>(() => n % 2);
         const label = useMemo<i32>(() => {
           props.onDownstream();
           return parity * 100;
         });
 
-        return <host label={label} onSetN={(v: number) => { n.next = v; }} />;
+        return <host label={label} onSetN={(v: number) => { setN(v); }} />;
       }
     `);
 
@@ -123,12 +123,12 @@ describe("Levia Design 4.2.1: Memo Semantic Dependency Tracking", () => {
 
   it("rejects indirect .next read/write or .update inside helper functions called by useMemo", () => {
     const indirectWrite = `
-      import { useSource, useMemo, type i32 } from "levia-js";
+      import { useState, useMemo, type i32 } from "levia-js";
 
       export function BadWrite() {
-        const a = useSource<i32>(1);
+        const [a, setA] = useState<i32>(1);
         function sneaky() {
-          a.next = 2;
+          setA(2);
           return a;
         }
         const m = useMemo<i32>(() => sneaky());
@@ -138,12 +138,12 @@ describe("Levia Design 4.2.1: Memo Semantic Dependency Tracking", () => {
     expect(() => compile(indirectWrite, "BadWrite.tsrx")).toThrow(/\.next|useMemo/);
 
     const indirectUpdate = `
-      import { useSource, useMemo, type i32 } from "levia-js";
+      import { useState, useMemo, type i32 } from "levia-js";
 
       export function BadUpdate() {
-        const a = useSource<i32>(1);
+        const [a, setA] = useState<i32>(1);
         function sneaky() {
-          a.update((p) => p + 1);
+          setA((p) => p + 1);
           return a;
         }
         const m = useMemo<i32>(() => sneaky());
@@ -155,10 +155,10 @@ describe("Levia Design 4.2.1: Memo Semantic Dependency Tracking", () => {
 
   it("rejects 2-argument useMemo(fn, deps)", () => {
     const legacyMemo = `
-      import { useSource, useMemo, type i32 } from "levia-js";
+      import { useState, useMemo, type i32 } from "levia-js";
 
       export function OldMemo() {
-        const a = useSource<i32>(1);
+        const [a, setA] = useState<i32>(1);
         const m = useMemo<i32>(() => a * 2, [a]);
         return <host m={m} />;
       }

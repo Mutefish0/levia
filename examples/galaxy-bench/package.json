@@ -1,0 +1,26 @@
+{
+  "name": "@levia/virtual-list-bench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@levia/dom": "workspace:*",
+    "levia-js": "workspace:*",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "solid-js": "^1.9.21"
+  },
+  "devDependencies": {
+    "@levia/vite-plugin": "workspace:*",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.7.0",
+    "babel-plugin-react-compiler": "^1.0.0",
+    "vite": "^6.0.0",
+    "vite-plugin-solid": "^2.11.17"
+  }
+}

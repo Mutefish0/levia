@@ -14,6 +14,7 @@ import {
   branchGenCol,
   coerceExpr,
   collectDepMasks,
+  ensureAncestorIdCol,
   formatColRead,
   hoistLoopAccesses,
   isExactInequalitySafe,
@@ -36,6 +37,7 @@ import {
 } from "./plan.js";
 import {
   applyParentRowCSE,
+  applySingletonRootFastPath,
   collectTransitiveBranchDepMasks,
   planSteadyGroups,
 } from "./optimize.js";
@@ -343,11 +345,63 @@ export function emitProgram(
     lines.push("");
   }
 
+  // Pre-scan loop hosts that climb >= 2 levels for parentHostCol / anchorHostCol
+  for (const t of tables) {
+    if (!t.isLoop) continue;
+    for (const h of t.hosts) {
+      if (h.parentHostCol) continue;
+      let cur: TableSpec = t;
+      let depth = 0;
+      while (cur.isLoop && cur.parentTableIdx !== undefined) {
+        depth++;
+        const pTable = tables[cur.parentTableIdx];
+        if (cur.parentHostCol) {
+          if (depth >= 2) ensureAncestorIdCol(tables, t.index, pTable.index);
+          break;
+        }
+        cur = pTable;
+      }
+      cur = t;
+      depth = 0;
+      while (cur.isLoop && cur.parentTableIdx !== undefined) {
+        depth++;
+        const pTable = tables[cur.parentTableIdx];
+        if (cur.anchorHostCol) {
+          if (depth >= 2) ensureAncestorIdCol(tables, t.index, pTable.index);
+          break;
+        }
+        if (cur.parentHostCol) break;
+        cur = pTable;
+      }
+    }
+  }
+
+  function emitAncestorIdCopies(
+    childT: TableSpec,
+    parentT: TableSpec,
+    childRowVar: string,
+    parentRowVar: string,
+    indent: string,
+  ): string[] {
+    const out: string[] = [];
+    for (const ancIdx of [...childT.ancestorIdCols].sort((a, b) => a - b)) {
+      const srcCol =
+        parentT.parentTableIdx === ancIdx ? "__parentId" : `__ancId_${ancIdx}`;
+      out.push(
+        `${indent}${childT.archVar}.cols.__ancId_${ancIdx}[${childRowVar}] = ${parentT.archVar}.cols.${srcCol}[${parentRowVar}];`,
+      );
+    }
+    return out;
+  }
+
   // 1. Emit Columnar Tables, L1 Column Bitmasks & External Staging Writers
   for (const t of tables) {
     const schemaEntries: string[] = [`__state: "u8"`];
     if (t.isLoop) {
       schemaEntries.push(`__parentId: "u32"`);
+      for (const ancIdx of [...t.ancestorIdCols].sort((a, b) => a - b)) {
+        schemaEntries.push(`__ancId_${ancIdx}: "u32"`);
+      }
       schemaEntries.push(`__listItemId: "u32"`);
       if (t.hasListIndex) {
         schemaEntries.push(`__listIndex: "u32"`);
@@ -775,6 +829,9 @@ export function emitProgram(
       lines.push(`      const __cr = ${lt.archVar}.idToRow[__eid];`);
       lines.push(`      ${lt.name}_itemToEntity.set(__item.id, __eid);`);
       lines.push(`      ${lt.archVar}.cols.__parentId[__cr] = __pid;`);
+      for (const copyLine of emitAncestorIdCopies(lt, ownerTable, "__cr", "__pr", "      ")) {
+        lines.push(copyLine);
+      }
       lines.push(`      ${lt.archVar}.cols.__listItemId[__cr] = __item.id;`);
       if (lt.hasListIndex) {
         lines.push(`      ${lt.archVar}.cols.__listIndex[__cr] = __baseIdx + __i;`);
@@ -886,30 +943,17 @@ export function emitProgram(
     const ensureAncestorRow = (depth: number): string => {
       const existing = declaredAncestorRows.get(depth);
       if (existing) return existing;
-      const chain: (typeof table)[] = [table];
-      let cur = table;
+      let targetT = table;
       for (let d = 0; d < depth; d++) {
-        cur = tables[cur.parentTableIdx!];
-        chain.push(cur);
+        targetT = tables[targetT.parentTableIdx!];
       }
-      for (let d = 1; d <= depth; d++) {
-        if (declaredAncestorRows.has(d)) continue;
-        const varName = d === 1 ? "__pRow" : `__pRow${d - 1}`;
-        const childT = chain[d - 1];
-        const parentT = chain[d];
-        if (d === 1) {
-          out.push(
-            `${indent}const ${varName} = ${parentT.archVar}.idToRow[${childT.archVar}.cols.__parentId[__r]];`,
-          );
-        } else {
-          const prevVar = declaredAncestorRows.get(d - 1)!;
-          out.push(
-            `${indent}const ${varName} = ${prevVar} >= 0 ? ${parentT.archVar}.idToRow[${childT.archVar}.cols.__parentId[${prevVar}]] : -1;`,
-          );
-        }
-        declaredAncestorRows.set(d, varName);
-      }
-      return declaredAncestorRows.get(depth)!;
+      const varName = depth === 1 ? "__pRow" : `__aRow_${targetT.index}`;
+      const fkCol = depth === 1 ? "__parentId" : `__ancId_${targetT.index}`;
+      out.push(
+        `${indent}const ${varName} = ${targetT.archVar}.idToRow[${table.archVar}.cols.${fkCol}[__r]];`,
+      );
+      declaredAncestorRows.set(depth, varName);
+      return varName;
     };
     if (h.parentHostCol) {
       parentArg = `${table.archVar}.cols.${h.parentHostCol}[__r]`;
@@ -1134,6 +1178,9 @@ export function emitProgram(
       lines.push(`          const __cr = ${t.archVar}.idToRow[__eid];`);
       lines.push(`          ${t.name}_itemToEntity.set(__item.id, __eid);`);
       lines.push(`          ${t.archVar}.cols.__parentId[__cr] = __pid;`);
+      for (const copyLine of emitAncestorIdCopies(t, ownerTable, "__cr", "__pr", "          ")) {
+        lines.push(copyLine);
+      }
       lines.push(`          ${t.archVar}.cols.__listItemId[__cr] = __item.id;`);
       for (const f of t.itemFields ?? []) {
         const coerced = coerceExpr(f.type, `__item.${f.name}`);
@@ -1348,10 +1395,17 @@ export function emitProgram(
             gLoopLines.push(`${indent}}`);
 
             const hoistedGroup = hoistLoopAccesses(gLoopLines, indent);
-            const finalGroupBody = applyCSE(
+            const cseGroupBody = applyCSE(
               hoistedGroup.body,
               hoistedGroup.decls,
               `${indent}  `,
+            );
+            const finalGroupBody = applySingletonRootFastPath(
+              tables,
+              t,
+              hoistedGroup.decls,
+              cseGroupBody,
+              indent,
             );
             lines.push(...hoistedGroup.decls);
             lines.push(...finalGroupBody);
@@ -1685,6 +1739,9 @@ export function emitProgram(
       sysLoopLines.push(`            const __cr = ${childT.archVar}.idToRow[__eid];`);
       sysLoopLines.push(`            ${childT.name}_itemToEntity.set(__item.id, __eid);`);
       sysLoopLines.push(`            ${childT.archVar}.cols.__parentId[__cr] = __pid;`);
+      for (const copyLine of emitAncestorIdCopies(childT, t, "__cr", "__r", "            ")) {
+        sysLoopLines.push(copyLine);
+      }
       sysLoopLines.push(`            ${childT.archVar}.cols.__listItemId[__cr] = __item.id;`);
       for (const f of childT.itemFields ?? []) {
         const coerced = coerceExpr(f.type, `__item.${f.name}`);
@@ -1889,8 +1946,9 @@ export function emitProgram(
     sysLoopLines.push(`  }`);
     const hoistedSys = hoistLoopAccesses(sysLoopLines);
     const finalSysBody = applyCSE(hoistedSys.body, hoistedSys.decls, "    ");
-    lines.push(...hoistedSys.decls);
-    lines.push(...finalSysBody);
+    // A static component tree can exceed the engine's argument limit for push(...lines).
+    for (const line of hoistedSys.decls) lines.push(line);
+    for (const line of finalSysBody) lines.push(line);
     for (const w of [...inlineStagedWords].sort((a, b) => a - b)) {
       lines.push(`  if (__sm${w} !== 0) ${t.name}_stagedColMask${w} |= __sm${w};`);
     }
@@ -2410,6 +2468,9 @@ export function emitProgram(
         lines.push(`      const __r = ${t.archVar}.idToRow[__id];`);
         lines.push(`      ${t.name}_itemToEntity.set(__item.id, __id);`);
         lines.push(`      ${t.archVar}.cols.__parentId[__r] = __pid;`);
+        for (const copyLine of emitAncestorIdCopies(t, ownerTable, "__r", "__pr", "      ")) {
+          lines.push(copyLine);
+        }
         lines.push(`      ${t.archVar}.cols.__listItemId[__r] = __item.id;`);
         if (t.hasListIndex) {
           lines.push(`      ${t.archVar}.cols.__listIndex[__r] = __idx++;`);

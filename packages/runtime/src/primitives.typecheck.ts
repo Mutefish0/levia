@@ -1,5 +1,5 @@
 import {
-  useSource,
+  useState,
   useMemo,
   useEffect,
   useList,
@@ -7,7 +7,7 @@ import {
   If,
   List,
   type Reactive,
-  type Source,
+  type StateSetter,
   type i32,
   type bool,
   type f32,
@@ -26,19 +26,21 @@ function acceptProps(_props: {
 }) {}
 
 function contracts() {
-  const count = useSource<i32>(0);
-  count.next = count + 1;
-  count.update((prev) => prev + 1);
+  const [count, setCount] = useState<i32>(0);
+  setCount(count + 1);
+  setCount((staged) => staged + 1);
 
   const even = useMemo<bool>(() => count % 2 === 0);
   const result = useMemo<f32>(() => (even ? count * 2 : 1));
 
-  // Source<T> is assignable to Reactive<T>
+  // useState value is Reactive<T>
   const reactiveCount: Reactive<i32> = count;
+  const countSetter: StateSetter<i32> = setCount;
   void reactiveCount;
+  void countSetter;
 
   useEffect(() => {
-    count.next = result;
+    setCount(result);
   }, [count, result, even]);
 
   const particles = useList<ParticleInit>([{ x: 0, y: 0 }]);
@@ -100,8 +102,10 @@ function contracts() {
 
   const plainI32: i32 = 10;
 
-  // @ts-expect-error legacy .$ handle removed
-  count.$ = 1;
+  // @ts-expect-error useState value is read-only (no .next)
+  count.next = 1;
+  // @ts-expect-error useState value is read-only (no .update)
+  count.update((p) => p + 1);
   // @ts-expect-error useMemo takes only one argument
   useMemo<i32>(() => 0, [count]);
   // @ts-expect-error ordinary numbers are not reactive
@@ -110,6 +114,8 @@ function contracts() {
   useEffect(() => {}, [plainI32]);
   // @ts-expect-error a plain boolean cannot be a dependency
   useEffect(() => {}, [true]);
+  // @ts-expect-error setter is not reactive and cannot be a dependency
+  useEffect(() => {}, [setCount]);
   // @ts-expect-error empty deps
   useEffect(() => {}, []);
   // @ts-expect-error expressions produce plain number, not Reactive<i32>
@@ -120,25 +126,26 @@ function contracts() {
   const wrongBool: Reactive<bool> = count;
   // @ts-expect-error incompatible underlying scalar (bigint vs number)
   const wrongBig: Reactive<i64> = count;
-  // @ts-expect-error Reactive<T> is read-only and cannot be assigned to Source<T>
-  const wrongSource: Source<f32> = result;
   // @ts-expect-error derived values are read only (no .next)
   result.next = 1;
   // @ts-expect-error derived values are read only (no .update)
   result.update((p) => p + 1);
   // Standard TS primitive types (number, boolean, string) are valid scalar columns
-  const _numSrc = useSource<number>(0);
-  const _boolSrc = useSource<boolean>(false);
-  const _strSrc = useSource<string>("hi");
+  const [_numState, _setNumState] = useState<number>(0);
+  const [_boolState, _setBoolState] = useState<boolean>(false);
+  const [_strState, _setStrState] = useState<string>("hi");
   const _strList = useList<{ label: string }>();
-  void _numSrc;
-  void _boolSrc;
-  void _strSrc;
+  void _numState;
+  void _setNumState;
+  void _boolState;
+  void _setBoolState;
+  void _strState;
+  void _setStrState;
   void _strList;
   // @ts-expect-error mutable object is not a valid scalar type
-  useSource<{ a: number }>({ a: 1 });
+  useState<{ a: number }>({ a: 1 });
   // @ts-expect-error mutable array is not a valid scalar type
-  useSource<number[]>([1, 2]);
+  useState<number[]>([1, 2]);
   // @ts-expect-error scalar list is forbidden
   useList<i32>();
   // @ts-expect-error list item must omit id (auto-generated as number)
@@ -153,6 +160,5 @@ function contracts() {
   useResource(() => 123);
   void wrongBool;
   void wrongBig;
-  void wrongSource;
 }
 void contracts;

@@ -10,10 +10,10 @@ import {
 import { parseTsxToIR } from "../parse.ts";
 
 describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
-  it("parses useSource, useMemo (1-arg), useEffect, useList, useResource, <If>, and <List>", () => {
+  it("parses useState, useMemo (1-arg), useEffect, useList, useResource, <If>, and <List>", () => {
     const source = `
       import {
-        useSource,
+        useState,
         useMemo,
         useEffect,
         useList,
@@ -29,24 +29,25 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
       type Item = { x: f32 };
 
       export function Demo(props: { start: Reactive<i32>; initial: i32 }) {
-        const count = useSource<i32>(props.start);
+        const [count, setCount] = useState<i32>(props.start);
+        const [constant] = useState<i32>(42);
         const even = useMemo<bool>(() => count % 2 === 0);
         const list = useList<Item>([{ x: 1 }]);
 
         useEffect(() => {
-          count.next = count + 1;
+          setCount(count + 1);
         }, [props.start]);
 
         const handle = useResource(
           () => ({ id: count }),
           (res) => {
-            console.log(res.id, count);
+            console.log(res.id, count, constant);
           },
         );
 
         return (
           <>
-            <host count={count} onClick={() => { count.next = count + 1; }} />
+            <host count={count} onClick={() => setCount(count + 1)} />
             <If when={even} else={<host kind="odd" />}>
               <host kind="even" />
             </If>
@@ -72,7 +73,10 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
       name: "initial",
       kind: "plain",
     });
-    expect(ir.atomics).toEqual([{ name: "count", type: "i32", initExpr: "props.start" }]);
+    expect(ir.atomics).toEqual([
+      { name: "count", setterName: "setCount", type: "i32", initExpr: "props.start" },
+      { name: "constant", type: "i32", initExpr: "42" },
+    ]);
     expect(ir.memos).toEqual([{ name: "even", type: "bool", expr: "count % 2 === 0", deps: [] }]);
     expect(ir.effects).toHaveLength(1);
     expect(ir.effects[0].deps).toEqual(["props.start"]);
@@ -87,7 +91,33 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
     expect(ir.loops![0].itemName).toBe("item");
   });
 
-  it("rejects early return, nested hooks, Source<T> props, and dynamic JSX expressions", () => {
+  it("rejects invalid useState destructuring, early return, nested hooks, StateSetter<T> props, and dynamic JSX", () => {
+    expect(() =>
+      parseTsxToIR(
+        `
+        import { useState, type i32 } from "levia-js";
+        export function BadDestructure() {
+          const x = useState<i32>(0);
+          return <host />;
+        }
+        `,
+        "BadDestructure.tsx",
+      ),
+    ).toThrow(/must be destructured as \[value, setValue\]/);
+
+    expect(() =>
+      parseTsxToIR(
+        `
+        import { useState, type i32 } from "levia-js";
+        export function SameName() {
+          const [x, x] = useState<i32>(0);
+          return <host />;
+        }
+        `,
+        "SameName.tsx",
+      ),
+    ).toThrow(/cannot share the same name/);
+
     expect(() =>
       parseTsxToIR(
         `
@@ -103,9 +133,9 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
     expect(() =>
       parseTsxToIR(
         `
-        import { useSource, type i32 } from "levia-js";
+        import { useState, type i32 } from "levia-js";
         export function Nested(props: { ok: boolean }) {
-          if (props.ok) { const x = useSource<i32>(0); }
+          if (props.ok) { const [x, setX] = useState<i32>(0); }
           return <host />;
         }
         `,
@@ -123,7 +153,7 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
         `,
         "BadProp.tsx",
       ),
-    ).toThrow(/Source<T> props are forbidden/);
+    ).toThrow(/props are forbidden/);
 
     expect(() =>
       parseTsxToIR(
@@ -137,20 +167,20 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
     ).toThrow(/Use <If/);
   });
 
-  it("rejects x.next as a useEffect dependency and empty dependency arrays", () => {
+  it("rejects setter in useEffect dependency array and empty dependency arrays", () => {
     expect(() =>
       parseTsxToIR(
         `
-        import { useSource, useEffect, type i32 } from "levia-js";
+        import { useState, useEffect, type i32 } from "levia-js";
         export function BadDep() {
-          const x = useSource<i32>(0);
-          useEffect(() => {}, [x.next]);
+          const [x, setX] = useState<i32>(0);
+          useEffect(() => {}, [setX]);
           return <host />;
         }
         `,
         "BadDep.tsx",
       ),
-    ).toThrow(/staged value/);
+    ).toThrow(/Unknown dependency "setX"/);
 
     expect(() =>
       parseTsxToIR(
@@ -167,7 +197,6 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
   });
 
   it("extracts static literals and detects atomic expressions via AST across edge cases", () => {
-    // Unbalanced parens, escaped quotes, nested parens, static template literals
     expect(extractStaticLiteral('("hello (world")')).toBe("hello (world");
     expect(extractStaticLiteral(`'it\\'s "ok" )('`)).toBe(`it's "ok" )(`);
     expect(extractStaticLiteral('((("run")))')).toBe("run");
@@ -175,13 +204,11 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
     expect(extractStaticLiteral("(true)")).toBe(true);
     expect(extractStaticLiteral("false")).toBe(false);
 
-    // Non-literal / compound expressions must NOT be treated as static literals
     expect(extractStaticLiteral('("a") + ("b")')).toBeNull();
     expect(extractStaticLiteral("`hi ${name}`")).toBeNull();
     expect(extractStaticLiteral("foo")).toBeNull();
     expect(extractStaticLiteral("123")).toBeNull();
 
-    // Atomic expression checks
     expect(isAtomicExpression("foo")).toBe(true);
     expect(isAtomicExpression("props.title")).toBe(true);
     expect(isAtomicExpression('"hello (world"')).toBe(true);
@@ -194,7 +221,6 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
     expect(isAtomicExpression("cond ? a : b")).toBe(false);
     expect(isAtomicExpression("`hi ${x}`")).toBe(false);
 
-    // hasTopLevelReturn: ignores strings, comments, and nested functions
     expect(hasTopLevelReturn(parseSnippetWithOxc("if (ok) return;", "body").ast)).toBe(true);
     expect(
       hasTopLevelReturn(
@@ -202,13 +228,11 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
       ),
     ).toBe(false);
 
-    // extractMemberAccess
     expect(extractMemberAccess("rows.remove")).toEqual({ object: "rows", property: "remove" });
     expect(extractMemberAccess("(rows.remove)")).toEqual({ object: "rows", property: "remove" });
     expect(extractMemberAccess("rows.remove()")).toBeNull();
     expect(extractMemberAccess('rows["remove"]')).toBeNull();
 
-    // findMemberCall: ignores strings/comments, detects actual AST CallExpression
     const mutating = new Set(["onMutate"]);
     expect(
       findMemberCall(`/* props.onMutate() */ console.log("props.onMutate()");`, "props", mutating),

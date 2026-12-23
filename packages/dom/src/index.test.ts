@@ -133,10 +133,10 @@ describe("@levia/dom: SolidJS-style render() API", () => {
     const events: string[] = [];
 
     const mod = compileAndLoad(`
-      import { useSource, useMemo, useResource, type i32 } from "levia-js";
+      import { useState, useMemo, useResource, type i32 } from "levia-js";
 
       export function Counter(props: { onLog: (s: string) => void }) {
-        const count = useSource<i32>(0);
+        const [count, setCount] = useState<i32>(0);
         const doubled = useMemo<i32>(() => count * 2);
 
         useResource(
@@ -153,7 +153,7 @@ describe("@levia/dom: SolidJS-style render() API", () => {
             opacity={1}
             data-testid="counter"
             onClick={() => {
-              count.next = count + 1;
+              setCount(count + 1);
             }}
           />
         );
@@ -285,13 +285,13 @@ describe("@levia/dom: SolidJS-style render() API", () => {
     const container = new MockElement("div");
 
     const mod = compileAndLoad(`
-      import { useSource, If, type bool } from "levia-js";
+      import { useState, If, type bool } from "levia-js";
 
       export function ToggleApp() {
-        const show = useSource<bool>(true);
+        const [show, setShow] = useState<bool>(true);
         return (
           <>
-            <host kind="header" textContent="header" onClick={() => { show.next = !show; }} />
+            <host kind="header" textContent="header" onClick={() => { setShow(!show); }} />
             <If when={show} else={<host kind="off" textContent="off" />}>
               <host kind="on" textContent="on" />
             </If>
@@ -348,14 +348,14 @@ describe("@levia/dom: SolidJS-style render() API", () => {
     const container = new MockElement("main");
 
     const mod = compileAndLoad(`
-      import { useSource, type i32 } from "levia-js";
+      import { useState, type i32 } from "levia-js";
 
       export function Card() {
-        const count = useSource<i32>(0);
+        const [count, setCount] = useState<i32>(0);
         return (
           <div className="card">
             <span className="label" textContent={"Count: " + count} />
-            <button textContent="+" onClick={() => { count.next = count + 1; }} />
+            <button textContent="+" onClick={() => { setCount(count + 1); }} />
           </div>
         );
       }
@@ -405,10 +405,10 @@ describe("@levia/dom: SolidJS-style render() API", () => {
     const container = new MockElement("section");
 
     const mod = compileAndLoad(`
-      import { useSource, useMemo, type i32 } from "levia-js";
+      import { useState, useMemo, type i32 } from "levia-js";
 
       export function Counter() {
-        const count = useSource<i32>(0);
+        const [count, setCount] = useState<i32>(0);
         const doubled = useMemo<i32>(() => count * 2);
 
         return (
@@ -420,7 +420,7 @@ describe("@levia/dom: SolidJS-style render() API", () => {
             <div className="mixed">
               Val: <span>{doubled}</span>!
             </div>
-            <button onClick={() => { count.next = count + 1; }}>Increment</button>
+            <button onClick={() => { setCount(count + 1); }}>Increment</button>
           </div>
         );
       }

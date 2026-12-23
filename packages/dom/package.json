@@ -1,6 +1,6 @@
 {
   "name": "@levia/dom",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Zero-overhead DOM compiler backend, runtime helpers, and JSX types for Levia.",
   "license": "MIT",
   "homepage": "https://github.com/Mutefish0/levia#readme",

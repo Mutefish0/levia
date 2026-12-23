@@ -51,7 +51,7 @@ function resolveAtomicTypeNode(node: any): AtomicType | undefined {
 }
 
 const HOOK_NAMES = new Set([
-  "useSource",
+  "useState",
   "useMemo",
   "useEffect",
   "useList",
@@ -677,7 +677,7 @@ function validateEffectDeps(
           [...deferredContextPrefixes].some((p) => dep.startsWith(p));
         if (!reactive.has(dep) && !isDeferred) {
           throw new Error(
-            `[Levia] Unknown dependency "${dep}". Only previously declared reactive values (useSource, useMemo) or Reactive<T> props are allowed.`,
+            `[Levia] Unknown dependency "${dep}". Only previously declared reactive values (useState, useMemo) or Reactive<T> props are allowed.`,
           );
         }
       }
@@ -1187,21 +1187,49 @@ function parseComponentFunction(
           const callee: string = initExpr.callee.name;
           assertNoNestedHooks(initExpr, componentName, initExpr);
 
-          if (callee === "useSource") {
-            if (decl.id?.type !== "Identifier") {
+          if (callee === "useState") {
+            if (decl.id?.type !== "ArrayPattern") {
               throw new Error(
-                "[Levia] useSource<T>() must be assigned to a plain identifier, e.g. const x = useSource<f32>(0).",
+                "[Levia] useState<T>() must be destructured as [value, setValue], e.g. const [x, setX] = useState<f32>(0).",
+              );
+            }
+            const elems: any[] = decl.id.elements ?? [];
+            if (elems.length < 1 || elems.length > 2) {
+              throw new Error(
+                "[Levia] useState<T>() destructuring must have 1 or 2 elements: const [value, setValue] = useState<T>(initialValue).",
+              );
+            }
+            if (elems[0]?.type !== "Identifier") {
+              throw new Error(
+                "[Levia] useState<T>() first destructured element must be a plain identifier.",
+              );
+            }
+            if (
+              elems.length === 2 &&
+              elems[1] !== null &&
+              elems[1]?.type !== "Identifier"
+            ) {
+              throw new Error(
+                "[Levia] useState<T>() second destructured element (setter) must be a plain identifier.",
               );
             }
             if ((initExpr.arguments ?? []).length !== 1) {
               throw new Error(
-                "[Levia] useSource<T>(initialValue) requires 1 argument.",
+                "[Levia] useState<T>(initialValue) requires 1 argument.",
               );
             }
-            const type = extractGenericAtomicType(initExpr, source, "useSource()");
+            const type = extractGenericAtomicType(initExpr, source, "useState()");
+            const setterName: string | undefined =
+              elems[1]?.type === "Identifier" ? elems[1].name : undefined;
+            if (setterName && setterName === elems[0].name) {
+              throw new Error(
+                `[Levia] useState<T>() value and setter cannot share the same name "${setterName}".`,
+              );
+            }
             init.push({ kind: "atomic", index: atomics.length });
             atomics.push({
-              name: decl.id.name,
+              name: elems[0].name,
+              ...(setterName ? { setterName } : {}),
               type,
               initExpr: slice(source, initExpr.arguments[0]),
             });
@@ -1421,7 +1449,7 @@ function parseComponentFunction(
 }
 
 const COMPILE_TIME_RUNTIME_EXPORTS = new Set([
-  "useSource",
+  "useState",
   "useMemo",
   "useEffect",
   "useList",

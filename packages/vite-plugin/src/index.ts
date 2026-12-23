@@ -6,11 +6,15 @@ import {
   parseModule,
   type CompilerBackend,
   type ParsedModule,
+  type PartitionHeuristic,
+  type PartitionHeuristicOptions,
 } from "@levia/compiler";
 
 export type FilterPattern = RegExp | string | readonly (RegExp | string)[];
 
 export interface LeviaPluginOptions {
+  /** Pluggable Fiber-tree partitioning heuristic, options, or `false` to disable. */
+  partitionHeuristic?: PartitionHeuristic | PartitionHeuristicOptions | false;
   /**
    * Files to include for Levia compilation.
    * Defaults to all `.tsx` files outside `node_modules`.
@@ -204,6 +208,7 @@ export function levia(options: LeviaPluginOptions = {}): Plugin {
       }
 
       const result = compileProjectFromLoader(filepath, {
+        partitionHeuristic: options.partitionHeuristic,
         backend: options.backend,
         moduleCache,
         inlineNonComponentFiles: false,

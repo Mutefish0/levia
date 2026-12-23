@@ -5,8 +5,8 @@ import { load, loadSource } from "./compiled-module.ts";
 describe("Levia Compiler & Runtime Contracts (TSX)", () => {
   it("coerces i64/u64 BigInt values and supports BigInt staging", () => {
     const mod = load(`
-      const big = useSource<i64>(0n);
-      return <host big={big} onAdd={() => { big.next = big + 1n; }} />;
+      const [big, setBig] = useState<i64>(0n);
+      return <host big={big} onAdd={() => { setBig(big + 1n); }} />;
     `);
 
     const host = mod.Box();
@@ -18,13 +18,13 @@ describe("Levia Compiler & Runtime Contracts (TSX)", () => {
 
   it("keeps ordinary let bindings mutable across hook invocations", () => {
     const mod = load(`
-      const tick = useSource<i32>(0);
+      const [tick, setTick] = useState<i32>(0);
       let hits = 0;
       useEffect(() => {
         if (tick > 0) hits += 1;
         props.report(hits);
       }, [tick]);
-      return <host onTick={() => { tick.next = tick + 1; }} />;
+      return <host onTick={() => { setTick(tick + 1); }} />;
     `);
 
     const seen: number[] = [];
@@ -43,15 +43,15 @@ describe("Levia Compiler & Runtime Contracts (TSX)", () => {
   it("does not let an early return inside useEffect skip later hooks or entities", () => {
     const logs: string[] = [];
     const mod = loadSource(`
-      import { useSource, useEffect, type i32 } from "levia-js";
+      import { useState, useEffect, type i32 } from "levia-js";
 
       export function Multi(props: { tag: string; log: (s: string) => void }) {
-        const tick = useSource<i32>(0);
+        const [tick, setTick] = useState<i32>(0);
         useEffect(() => {
           if (tick === 1) return;
           props.log(props.tag + ":" + tick);
         }, [tick]);
-        return <host onTick={() => { tick.next = tick + 1; }} />;
+        return <host onTick={() => { setTick(tick + 1); }} />;
       }
     `);
 
@@ -72,15 +72,15 @@ describe("Levia Compiler & Runtime Contracts (TSX)", () => {
 
   it("preserves module-level constants and helper functions", () => {
     const mod = loadSource(`
-      import { useSource, useMemo, type i32 } from "levia-js";
+      import { useState, useMemo, type i32 } from "levia-js";
 
       const FACTOR = 3;
       function scale(n: number) { return n * FACTOR; }
 
       export function Scaled() {
-        const x = useSource<i32>(4);
+        const [x, setX] = useState<i32>(4);
         const y = useMemo<i32>(() => scale(x));
-        return <host y={y} onSet={(v: number) => { x.next = v; }} />;
+        return <host y={y} onSet={(v: number) => { setX(v); }} />;
       }
     `);
 
@@ -93,8 +93,8 @@ describe("Levia Compiler & Runtime Contracts (TSX)", () => {
 
   it("guards compiled setters across archetype growth and reset()", () => {
     const mod = load(`
-      const x = useSource<i32>(0);
-      return <host x={x} onSet={(v: number) => { x.next = v; }} />;
+      const [x, setX] = useState<i32>(0);
+      return <host x={x} onSet={(v: number) => { setX(v); }} />;
     `);
 
     const hosts: any[] = [];
@@ -120,12 +120,12 @@ describe("Levia Compiler & Runtime Contracts (TSX)", () => {
   it("schedules a follow-up microtask when an Effect writes during an automatic microtask flush", async () => {
     const seen: number[] = [];
     const mod = load(`
-      const x = useSource<i32>(0);
+      const [x, setX] = useState<i32>(0);
       useEffect(() => {
         props.log(x);
-        if (x === 1) x.next = 2;
+        if (x === 1) setX(2);
       }, [x]);
-      return <host x={x} onStart={() => { x.next = 1; }} />;
+      return <host x={x} onStart={() => { setX(1); }} />;
     `);
 
     const host = mod.Box({ log: (n: number) => seen.push(n) });
@@ -133,7 +133,7 @@ describe("Levia Compiler & Runtime Contracts (TSX)", () => {
 
     host.props.onStart();
     await Promise.resolve();
-    // First microtask committed state x=1 and staged x.next=2 (not converged yet -> defers host commit)
+    // First microtask committed state x=1 and staged setX(2 (not converged yet -> defers host commit))
     expect(seen).toEqual([0, 1]);
     expect(host.props.x).toBe(0);
 

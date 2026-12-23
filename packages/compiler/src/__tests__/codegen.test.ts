@@ -26,7 +26,7 @@ describe("@levia/compiler: pipeline & loader contracts", () => {
             id: "host0",
             props: [
               { propName: "value", expr: "doubled" },
-              { propName: "onInc", expr: "() => { count.next = count + 1; }", isEvent: true },
+              { propName: "onInc", expr: "() => { setCount(count + 1); }", isEvent: true },
             ],
           },
         ],
@@ -53,10 +53,10 @@ describe("@levia/compiler: pipeline & loader contracts", () => {
         }
       `,
       "/src/App.tsx": `
-        import { useSource, type i32 } from "levia-js";
+        import { useState, type i32 } from "levia-js";
         import { Child } from "./Child.tsx";
         export function App() {
-          const n = useSource<i32>(1);
+          const [n, setN] = useState<i32>(1);
           return <Child v={n} />;
         }
       `,
@@ -107,11 +107,11 @@ describe("@levia/compiler: pipeline & loader contracts", () => {
         }
       `,
       "/src/App.tsx": `
-        import { useSource, type i32 } from "levia-js";
+        import { useState, type i32 } from "levia-js";
         import type { Seed } from "./shared/types.ts";
         import { Child } from "./sub/Child.tsx";
         export function App(props: { seed: Seed }) {
-          const n = useSource<i32>(props.seed.value);
+          const [n, setN] = useState<i32>(props.seed.value);
           return <Child v={n} />;
         }
       `,
@@ -140,14 +140,14 @@ describe("@levia/compiler: pipeline & loader contracts", () => {
 
   it("emits renderer-agnostic HostTemplateNode blueprints and prunes static child ref columns when backend supports templates", () => {
     const src = `
-      import { useSource, type i32 } from "levia-js";
+      import { useState, type i32 } from "levia-js";
       export function Card() {
-        const count = useSource<i32>(0);
+        const [count, setCount] = useState<i32>(0);
         return (
           <div className="card">
             <h1>Title</h1>
             <p>{count}</p>
-            <button onClick={() => { count.next = count + 1; }}>Inc</button>
+            <button onClick={() => { setCount(count + 1); }}>Inc</button>
           </div>
         );
       }

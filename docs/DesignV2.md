@@ -20,7 +20,7 @@ Levia v2 采用**编译期声明式 UI + 运行时纯列式流数据库**的两�
 | --- | --- |
 | **Table（列式表）** | SoA 密排定宽列存储（`TypedArray`）与代际索引（`rowToId / idToRow / alive / gen`）。原 `Archetype` |
 | **Row / RowId（物理行 / 主键）** | `RowId` 是表内稳定的逻辑主键（附带 `gen` 防 ABA）；`row` 是随紧凑化变化的密排物理行号。原 `Entity` |
-| **Base Column（基表可写列）** | `useSource<T>` 声明的可写数据源列，含当前列 `curr`、写暂存列 `staging`（`.next`）及按需分配的旧值列 `prev` |
+| **Base Column（基表可写列）** | `useState<T>` 声明的可写状态列，含当前列 `curr`、写暂存列 `staging`（`__next`）及按需分配的旧值列 `prev` |
 | **View Column（物化视图列）** | `useMemo<T>` 声明的纯派生列，由算子按依赖增量维护，无 `staging` 列，按需分配 `prev` 列 |
 | **Trigger（行级触发器）** | `useEffect(fn, deps)` 声明的显式依赖副作用，仅当指定依赖列产生 $\Delta$ 时对受影响行触发 |
 | **Operator（增量数据流算子）** | 编译期按固定拓扑（BFS）切分的表级算子，消费来源表的 $\Delta$，更新物化视图列与触发器。原 `System` |
@@ -35,7 +35,7 @@ Levia v2 刻意区分**热路径（每帧高频执行）**与**冷/边界路径�
 │  热路径：100% 纯内存列式流数据库操作（SoA 零 GC 版 Mini-DBSP）            │
 │                                                                      │
 │  外部写入 / Trigger 写入                                               │
-│    ├── UPDATE (col.next / update)  ──► 写入 staging 列 + 标脏位图/脏行  │
+│    ├── UPDATE (setX / setX(fn))    ──► 写入 staging 列 + 标脏位图/脏行  │
 │    └── INSERT / DELETE / TRUNCATE  ──► 写入表行变更日志 (Command Log)   │
 │                                                                      │
 │  Microtask Step K (单次逻辑步进，不阻塞调用栈):                         │
@@ -71,23 +71,22 @@ Levia 将**列数据类型**与**响应式列引用**彻底正交分离：
 
 | 类别 | 类型示例 | 底层含义 | Memo 自动收集 | 可作为 Effect 依赖 | 读写权限 |
 | --- | --- | --- | --- | --- | --- |
-| 顶层数据源 | `useSource<number>` 返回 `Source<number>` | 基表可写列句柄 | 是 | 是 | `x` 只读，`x.next` / `x.update` 写暂存列 |
-| 只读响应式引用 | `useMemo<number>` 返回值、prop `Reactive<number>` | 指向某表某列的只读指针 | 是 | 是 | 只读，无 `.next` |
+| 顶层状态 | `const [x, setX] = useState<number>(0)` | 基表可写列（`Reactive<number>` + 零闭包 `StateSetter<number>`） | 是 | 是 | `x` 只读；通过 `setX(val)` / `setX((staged) => ...)` 写暂存列 |
+| 只读响应式引用 | `useMemo<number>` 返回值、prop `Reactive<number>` | 指向某表某列的只读指针 | 是 | 是 | 只读 |
 | 普通 / 冻结值 | 裸 `number`、`boolean`、`string`、对象、函数 | 挂载时一次性赋值冻结 | 否 | 否 | 普通 JS 语义，不进入增量依赖图 |
 
-### 2.2 当前快照与写前暂存（`.next` 词法权限）
+### 2.2 当前快照与写前暂存（`useState` 零闭包写入）
 
-`useSource<T>(init)` 初始化行时，将该基列的 `curr`、`staging`（`.next`）和 `prev`（若已分配）全部设为经过定宽转换的初值。此后对同一存活行遵守双缓冲隔离语义：
+`const [x, setX] = useState<T>(init)` 初始化行时，将该基列的 `curr`、`staging`（`__next`）和 `prev`（若已分配）全部设为经过定宽转换的初值。此后对同一存活行遵守双缓冲隔离语义：
 
-- **`x` 是本轮已提交的当前快照**，在同一逻辑步进内保持一致；禁止直接赋值 `x = ...`。
-- **`x.next` 是下一轮的写前暂存区（Staging）**。仅允许在外部异步回调（含 `useResource` 内部注册的异步回调）、事件回调、Props 回调和 `useEffect` 触发器中读写；普通主函数初始化语句、`useMemo` 视图计算、模板求值和 `useResource.dispose` 严禁读写 `.next`。
-- **独立语句规则**：所有对 `x.next` 的赋值都必须是独立语句，禁止嵌在短路、三目或实参表达式中。
-- **块级词法读取权限**：首次独立赋值 `x.next = ...;` 在当前词法块及其内层块授予后续读取 `x.next` 的权限；不跨越分支合并，不穿透嵌套回调，不延续至下次调用。禁止 `x.next++` 与未声明前的 `x.next += 1`。
-- `x.next` 不属于响应式值，不能作为 `useEffect` 依赖或 `Reactive<T>` prop。
+- **`x` 是本轮已提交的当前快照**，在同一逻辑步进内保持一致；始终只读，禁止直接赋值 `x = ...`。
+- **`setX(...)` 写入下一轮的写前暂存区（Staging）**。仅允许在外部异步回调（含 `useResource` 内部注册的异步回调）、事件回调、Props 回调和 `useEffect` 触发器中调用；普通主函数初始化语句、`useMemo` 视图计算、模板求值和 `useResource.dispose` 严禁调用。
+- **直接写入 vs 增量叠加**：`setX(nextVal)` 以当前快照计算并覆写暂存列；`setX((staged) => ...)` 读取最新暂存值做增量叠加。
+- **零闭包透传 & 按需稳定引用**：直接调用 `setX(...)` 以及跨任意层级组件 / `<List>` / `Context` 透传 `setX` 均在编译期零闭包直接展开（0 IIFE、0 中间列）；仅当 `setX` 逃逸为外部值（如 `addEventListener("x", setX)`）时，才在 `useState` 初始化处按需分配一次 `__setter_*` 缓存列，保证整个组件生命周期内 `setX === setX` 严格成立（支持 `useResource` 的 `create` / `dispose` 配对解绑）。`setX` 不能放入 `useEffect` 依赖数组。
 
 ### 2.3 收敛微任务流调度（Fixed-Point Convergence）
 
-**任何时刻写入 `.next` 或提交行变更命令，都在下一次逻辑步进开始时提交。** 每个逻辑步进运行在独立的 microtask 中，避免卡死主线程调用栈；仅当某轮步进结束后 `pending === false`（所有级联 Trigger 均已收敛至不动点）时，在当前微任务末尾统一执行一次收尾阶段（`flushSinks -> runRowFinalizers -> compactTables`）。
+**任何时刻调用 `setX(...)` 或提交行变更命令，都在下一次逻辑步进开始时提交。** 每个逻辑步进运行在独立的 microtask 中，避免卡死主线程调用栈；仅当某轮步进结束后 `pending === false`（所有级联 Trigger 均已收敛至不动点）时，在当前微任务末尾统一执行一次收尾阶段（`flushSinks -> runRowFinalizers -> compactTables`）。
 
 - **无限循环保护**：连续未收敛步进超过上限（默认 `MAX_CONVERGE_PASSES = 100`）时中止并抛出明确异常。
 - **零帧延迟**：所有逻辑步进与最终 Sink 提交均在同一帧的微任务排空阶段完成，赶在浏览器当帧 Paint 之前上屏。
@@ -99,10 +98,9 @@ Levia 将**列数据类型**与**响应式列引用**彻底正交分离：
 
 ```tsx
 useEffect(() => {
-  console.log(y);      // 9
-  y.next = y + 1;
-  console.log(y.next); // 10
-  console.log(y);      // 9
+  console.log(y);   // 9
+  setY(y + 1);
+  console.log(y);   // 9（本轮已提交快照不变）
 }, [x]);
 
 return <host y={y} />;
@@ -128,7 +126,7 @@ return <host y={y} />;
 | `list.swap(a, b)` | `SWAP` | 记录逻辑位置交换 | 交换两行的逻辑顺序（$O(1)$ 同步 `index` 列与宿主顺序） |
 | `list.clear()` | `TRUNCATE` | 记录清空操作 | 将当前全部存活行标为 `DELETING (3)` |
 
-- `ListController` 仅负责行的结构生命周期（增 / 删 / 换位 / 清空），**严禁从外部修改子行内部状态**；子行可变状态必须由子组件自身通过 `useSource` 与 `useEffect` 声明和驱动。
+- `ListController` 仅负责行的结构生命周期（增 / 删 / 换位 / 清空），**严禁从外部修改子行内部状态**；子行可变状态必须由子组件自身通过 `useState` 与 `useEffect` 声明和驱动。
 - 普通主函数初始化语句与 `useResource.dispose` 中禁止调用 `add / remove / swap / clear`。
 - 同批次内先 `INSERT` 后 `DELETE` 的行在应用命令阶段直接抵消，既不触发 `init` 也不执行 `useResource` 的 `create / dispose`。
 - `list.remove` 绑定所属表控制器，所有子行共享同一函数引用，无需按行分配闭包。
@@ -147,7 +145,7 @@ return <host y={y} />;
 | --- | --- | --- | --- |
 | 系统控制列 | 每张表必配 | `__state: u8` | 行状态机：`1 = INSERTED`，`2 = ACTIVE`，`3 = DELETING` |
 | 外键与初始字段列 | 仅子表（`<List>`） | `__parentId: u32`, `__listItemId: u32`, `__item_*: Scalar` | `__item_*` 为冻结初值，不配 `prev` 列 |
-| 基表可写列（`useSource`） | 按声明 | `col`, `col__next`, 按需 `col__prev` | 仅当被任意 View / Trigger / `<If>` / Sink 订阅时才分配 `col__prev` |
+| 基表可写列（`useState`） | 按声明 | `col`, `col__next`, 按需 `col__prev` | 仅当被任意 View / Trigger / `<If>` / Sink 订阅时才分配 `col__prev` |
 | 物化视图列（`useMemo`） | 按声明 | `col`, 按需 `col__prev` | 无 `staging` 列；仅被下游订阅时才分配 `col__prev` |
 | 分支状态与代际列（`<If>`） | 按声明 | `__ifN: u8`, `__ifN__prev: u8`, `__ifN_gen_1/2: u32` | 支撑内联条件分支的代际隔离 |
 | 外部资源句柄列（`useResource`） | 按声明 | `res: ref` | 仅存原生资源句柄本身；**零每行 cleanup 闭包分配**，卸载时直接内联执行 `dispose(cols.res[__r])` |
@@ -169,7 +167,7 @@ return <host y={y} />;
 
 #### 3.2.2 写入点 $O(1)$ 标脏
 
-因单向数据流禁止透传 `Source<T>`，全程序写入基列暂存区的入口仅有两处：
+因单向数据流禁止透传 `StateSetter<T>`，全程序写入基列暂存区的入口仅有两处：
 1. **外部写入函数（`T_set_x` / `T_update_x`）**：写 `col__next[row]` 后执行 `T_stagedColMask0 |= BIT_X;`；
 2. **Trigger 内联写入**：循环内累加寄存器局部变量 `__sm0 |= BIT_X;`，循环结束合并一次 `if (__sm0 !== 0) T_stagedColMask0 |= __sm0;`。
 
@@ -310,7 +308,7 @@ $$\Delta(P \bowtie C) = (\Delta P \bowtie C) \cup (P \bowtie \Delta C)$$
 | --- | --- | --- | --- |
 | 主函数纯初始化语句 | 执行（无外部副作用、可重入） | — | — |
 | `useList` | 建立初始表控制器 | — | — |
-| `useSource` | 写入初始快照 | — | — |
+| `useState` | 写入初始快照 | — | — |
 | `useMemo`（视图列） | 无条件计算一次 | 按依赖增量重算 | — |
 | `useEffect`（触发器） | 无条件执行一次 | 按依赖增量触发 | — |
 | `useResource(create, dispose)` | 执行 `create()` 并存句柄 | — | Sink 移除后按 LIFO 内联执行 `dispose(res)` |
@@ -319,14 +317,14 @@ $$\Delta(P \bowtie C) = (\Delta P \bowtie C) \cup (P \bowtie \Delta C)$$
 
 - **主函数无外部副作用（可重入契约）**：组件主函数体仅用于纯初值计算与声明表结构，**严禁在主函数体直接启动外部副作用**（如定时器、RAF、WebSocket、全局事件监听、GPU 资源分配）；一切长生命周期外部副作用必须收口至 `useResource(create, dispose)`。
   - 该契约既保证了开发期 HMR 安全重入，也让编译器在批量挂载（`mount` / `INSERTED`）时能够安全进行**常量列式批量填充**与**死局部变量消除（省去多余 `__static_*` 列）**。
-- `init` 按源码声明顺序同步交错执行纯初始化语句、`useSource`、`useResource.create`、`useMemo` 与 `useEffect`。
+- `init` 按源码声明顺序同步交错执行纯初始化语句、`useState`、`useResource.create`、`useMemo` 与 `useEffect`。
 - 禁止 Hook 读取同一组件中声明在其后的变量。
 - **挂载与更新互斥**：同一逻辑步进内，新插入的行（或新进入的 `<If>` 分支）只执行 `init`，即使父表依赖列在本轮刚变化，也不会重复执行 `update`。
 
 ### 4.2 物化视图（`useMemo`）与行级触发器（`useEffect`）
 
-- **`useMemo<T>(fn)`**：仅接受 1 个纯计算函数；编译器沿词法作用域与同步调用链静态追踪响应式列依赖，在依赖的 `Source`、`Reactive<T>` prop 或上游 `Memo` 处停止（上游 `Memo` 结果未变时，下游跳过重算）。严禁直接或间接读写 `.next` 或调用列表写方法。
-- **`useEffect(fn, [deps])`**：必须显式提供非空依赖数组，TS 类型约束为 `readonly [AnyReactive, ...AnyReactive[]]`；仅列入数组的列变化才会触发。函数体内读取其他列或已取得权限的 `.next` 不会隐式增加依赖。
+- **`useMemo<T>(fn)`**：仅接受 1 个纯计算函数；编译器沿词法作用域与同步调用链静态追踪响应式列依赖，在依赖的 `useState`、`Reactive<T>` prop 或上游 `Memo` 处停止（上游 `Memo` 结果未变时，下游跳过重算）。严禁直接或间接调用 state setter 或列表写方法。
+- **`useEffect(fn, [deps])`**：必须显式提供非空依赖数组，TS 类型约束为 `readonly [AnyReactive, ...AnyReactive[]]`；仅列入数组的列变化才会触发。函数体内读取其他列不会隐式增加依赖。
 
 ### 4.3 外部资源与生命周期释放（`useResource`）
 
@@ -335,8 +333,8 @@ Levia 统一由 **`useResource<T>(create, dispose)`** 管理一切外部资源�
 - **顶层声明**：禁止嵌套在条件或循环中；返回值 `T`（原生句柄，不经任何 `Proxy` 包装）存入本表只读 `ref` 列，供任意 `useEffect` / 事件回调直接使用；不需要句柄时（如 `RAF` / `setInterval`）可忽略返回值。
 - **零闭包分配 + LIFO 逆序销毁**：编译期将 `dispose(res)` 直接内联到 `registerFinalizer` 中，**无需为每行分配 cleanup 闭包对象**；同一组件内多个 `useResource` 按**声明逆序（LIFO，后创建先销毁）**释放，确保存在依赖关系的外部资源（如 `gl → vbo`）安全销毁。
 - **读写权限与安全约束**：
-  - `create()` 内部注册的异步回调允许自由读写响应式 `.next` 与 `useList`（生产模式直连表写入零开销；开发模式经 HMR 持久化转发槽自动路由至最新模块表），但**禁止捕获并修改组件外层的普通可变 `let` 局部变量**；
-  - `dispose(res)` 对所有数据源和列表**只读**（沿同步调用链静态禁止 `.next`、`.update` 与列表写命令），直接读取收敛后的当前列值。
+  - `create()` 内部注册的异步回调允许自由调用 state setter 与 `useList`（生产模式直连表写入零开销；开发模式经 HMR 持久化转发槽自动路由至最新模块表），但**禁止捕获并修改组件外层的普通可变 `let` 局部变量**；
+  - `dispose(res)` 对所有状态和列表**只读**（沿同步调用链静态禁止调用 state setter 与列表写命令），直接读取收敛后的当前列值。
 - **卸载与 `<If>` 分支退出**：
   - 确定本轮卸载的行（`DELETING (3)`）及其后代跳过本轮及后续未收敛步进的全部视图计算与触发器；
   - 内联 `<If>` 分支退出时立即递增分支代际，并将待移除 Sink 与待释放资源句柄推入待处理队列，保证同收敛周期内即使发生分支重入也不丢失释放；
@@ -372,8 +370,8 @@ Sink 是流计算图与外部世界（DOM / Canvas / WebGL / 自定义 `HostAdap
 
 | Prop 类型 | 传入约束 | 编译策略 |
 | --- | --- | --- |
-| `Reactive<T>` | 仅允许直传 `Source<T>`、`useMemo<T>` 或透传的 `Reactive<T>`，且列类型必须一致 | 零拷贝编译期列指针，直接读取源表列 |
-| `Source<T>` | **禁止作为 prop** | 编译期报错拒绝，确保所有写点局限于声明表内 |
+| `Reactive<T>` | 仅允许直传 `useState<T>` 值、`useMemo<T>` 或透传的 `Reactive<T>`，且列类型必须一致 | 零拷贝编译期列指针，直接读取源表列 |
+| `StateSetter<T>` | 允许透传至任意层级子组件 / `<List>` / `Context` | 编译期零闭包跨表写指针，直接调用点 O(1) 展开；逃逸为外部值时按需每行缓存一次 |
 | 其他一切非 `Reactive<T>` 类型（含裸 `number`、`boolean`、`string`、`item.id`、`item.x`、函数、对象） | 任意合法表达式（含响应式值的挂载快照） | 挂载时冻结；若传入静态值/列表字段（含 `item.id`）零额外列；若传入响应式值且挂载后仍需读取，则按需分配 `__frozen_*` 静态列并在挂载/分支进入时快照一次 |
 
 ---
@@ -385,7 +383,7 @@ Sink 是流计算图与外部世界（DOM / Canvas / WebGL / 自定义 `HostAdap
 ### 6.1 里程碑计划
 
 - **M0（已完成）— 正交类型系统 & 微任务收敛 Sink 提交**
-  - 位宽与 `Reactive<T> / Source<T> / ListController<T>` 正交解耦，非 `Reactive` prop 初始化冻结；
+  - 位宽与 `Reactive<T> / StateSetter<T> / ListController<T>` 正交解耦，非 `Reactive` prop 初始化冻结；
   - 微任务逐 Pass 逻辑收敛 + 收敛末尾单次 `flushSinks -> runRowFinalizers -> compactTables`；
   - `__hostDirty` + 定宽 `__committed` 终值去重 + `<If>` 即时退出队列 + 无限循环保护。
 - **M1（已完成）— L1 修改列位图 + 整数 `!==` + 流数据库术语对齐**
@@ -443,8 +441,8 @@ Sink 是流计算图与外部世界（DOM / Canvas / WebGL / 自定义 `HostAdap
    - **组件图编译 + 原生 ESM 共存 + 按文件 IR 缓存**：插件识别 Levia 入口并执行整图编译，按文件哈希缓存 `parseSource` IR 加速重编；将所有被内联的子组件通过 `addWatchFile` 登记进 Vite 监听图，并维护反向依赖索引（`childFile → rootEntries`）；普通工具模块（`utils.ts`、第三方库）继续走原生 Vite ESM；
    - **四层协同保活（同一 JS tick 同步完成、无白屏闪烁、Dev/Prod 共用单一编译器）**：
      1. **主函数纯重入**：组件主函数无外部副作用，新模块可安全重跑全部纯初始化语句；
-     2. **数据状态 100% 保留（`__levia_snapshot / __levia_hydrate`）**：按稳定语义键（组件路径 + 变量名 + 位宽）与 `useList` 当前项快照全部 `useSource` 基列与动态子表每行（按 `item.id` 索引）的局部 `useSource` 值存入 `import.meta.hot.data`，新模块挂载时同名同位宽直接回填（增删/重排 Hook 也不丢状态）；
-     3. **外部重资源不断连（`useResource` 传递指纹 + Dev 持久化转发槽）**：编译期为每个 `useResource` 计算传递指纹 `createHash`（涵盖 `create` 源码、其调用的组件内辅助函数源码及上游依赖 `useResource` 的指纹）；HMR 时若 `createHash` 未变则跳过 `dispose` 与 `create` 直接复用活句柄（WebSocket 不断连、GPU Buffer / 纹理不重传、RAF 不断帧），其内部异步回调对 `.next` / `useList` 的写入在 `dev` 模式下经挂载于 `hot.data` 的持久化转发槽（按 `表语义键 + 行 itemId + 列名`）自动路由到新模块表；若 `createHash` 改变或资源被删除，则先按 LIFO 调用旧 `dispose` 释放再重建；
+     2. **数据状态 100% 保留（`__levia_snapshot / __levia_hydrate`）**：按稳定语义键（组件路径 + 变量名 + 位宽）与 `useList` 当前项快照全部 `useState` 基列与动态子表每行（按 `item.id` 索引）的局部 `useState` 值存入 `import.meta.hot.data`，新模块挂载时同名同位宽直接回填（增删/重排 Hook 也不丢状态）；
+     3. **外部重资源不断连（`useResource` 传递指纹 + Dev 持久化转发槽）**：编译期为每个 `useResource` 计算传递指纹 `createHash`（涵盖 `create` 源码、其调用的组件内辅助函数源码及上游依赖 `useResource` 的指纹）；HMR 时若 `createHash` 未变则跳过 `dispose` 与 `create` 直接复用活句柄（WebSocket 不断连、GPU Buffer / 纹理不重传、RAF 不断帧），其内部异步回调对 state setter / `useList` 的写入在 `dev` 模式下经挂载于 `hot.data` 的持久化转发槽（按 `表语义键 + 行 itemId + 列名`）自动路由到新模块表；若 `createHash` 改变或资源被删除，则先按 LIFO 调用旧 `dispose` 释放再重建；
      4. **DOM 节点原地复用（Dev-only Sink 层 HMR Host 复用 & Props Diff 代理）**：平时运行时直通底层 `HostAdapter` 零开销；仅在 HMR 替换事务期间（`beginHmrSwap → snapshot → dispose → mount(hydrate) → endHmrSwap`）把旧宿主按 `(父宿主 + tag + 位置 / listItemId)` 收入复用池，新引擎 `createHost` 命中后原地复用真实旧 DOM 节点并仅派发净属性 Diff，彻底保住焦点、光标、局部 `scrollTop`、`video` 进度与 CSS 过渡，`endHmrSwap` 清理未被认领的残余旧节点。
    - **清晰边界**：非响应式普通 JS 局部变量不纳入状态保留；组件结构发生不兼容变更或恢复异常时自动安全回退重挂载。
 
@@ -458,23 +456,23 @@ D1 编译器底座重构 & Source Map ──► D2 useResource 收口 & Dev 调�
 | --- | --- | --- | --- | --- |
 | **D1（P0 · 底座）** | 编译器模块化 + `CodeEmitter` + `SourceLoc` + V3 Source Map | 无（当前最高优先级底座） | 1. 在 `ir.ts` / `parse.ts` 补全 `SourceLoc` 与 `LeviaCompileError`<br>2. 引入 `@jridgewell/gen-mapping`，实现分槽段 `CodeEmitter`（彻底消灭 `prelude` 事后正则插行）<br>3. 拆分 `program.ts` → `flatten.ts` / `optimize.ts` / `emit.ts`，清理废弃 `codegen.ts`<br>4. `compile()` / `compileProject()` 输出 `{ code, map }`（含跨文件映射） | • 全量单测（105+）与 S1–S9 Benchmark **零退化**<br>• 新增 Source Map 映射精度单测（生成行列号反查原文件/原行号准确）与 `LeviaCompileError` 行列单测 |
 | **D2（P1 · 原语收敛与源码调试）** | `useResource` 生命周期原语 + 多行精细 Source Map + `dev` 模式 | 依赖 D1（拆分后的干净底座与 `CodeEmitter`） | 1. 实现 `useResource<T>(create, dispose)`（只读句柄列、零闭包内联 LIFO `dispose`、静态禁止捕获外层可变 `let` 与 `dispose` 只读检查），完成全套测试与 `particle-bench` 落地<br>2. 升级 `useEffect` / `useMemo` / `useResource` / 回调内多行语句逐行 Source Map 映射<br>3. 引入 `CompileOptions { dev, sourcemap }`：`dev: true` 启用语义化列名（`col_x`）、具名算子函数与可读变量调试观测；`dev: false` 保持零额外开销 | • `useResource` 零闭包释放与 LIFO 逆序测试全绿；`particle-bench` 迁至 `useResource` 无副作用主函数<br>• 浏览器 DevTools 可直接打开原 `.tsx` 在任意行打断点、单步、查看清晰 Call Stack 与变量值 |
-| **D3（P1 · 开箱即用）** | `@levia/vite-plugin` 正式包 + 跨文件图 + 全维度保活真 HMR | 依赖 D1 + D2（`map`、`dev`、`useResource`、`LeviaCompileError`） | 1. 新建 `packages/vite-plugin`，一行 `plugins: [levia()]` 接管开发与构建全流程<br>2. 入口整图编译 + 按文件 IR 缓存 + 子组件 `addWatchFile` + `handleHotUpdate` 反向依赖联动<br>3. `dev` 模式落地四层保活 HMR：`__levia_snapshot / __levia_hydrate`、`useResource` 传递指纹复用与持久化转发槽、Sink 层 HMR Host 复用 & Props Diff 代理<br>4. 对接 Vite Error Overlay 精确定位编译错误；将 `examples/particle-bench` 迁移至 `@levia/vite-plugin` | • 修改子组件样式/逻辑保存后：页面不刷新、无闪烁、DOM 原地复用（焦点/光标/滚动条不丢）、`useSource / useList` 状态保留、`useResource`（WebSocket / RAF / GPU 资源）不断连且回调无缝写新表<br>• 刻意触发编译契约错误时，浏览器弹出带原 `.tsx` 精确行列号的代码红框 |
+| **D3（P1 · 开箱即用）** | `@levia/vite-plugin` 正式包 + 跨文件图 + 全维度保活真 HMR | 依赖 D1 + D2（`map`、`dev`、`useResource`、`LeviaCompileError`） | 1. 新建 `packages/vite-plugin`，一行 `plugins: [levia()]` 接管开发与构建全流程<br>2. 入口整图编译 + 按文件 IR 缓存 + 子组件 `addWatchFile` + `handleHotUpdate` 反向依赖联动<br>3. `dev` 模式落地四层保活 HMR：`__levia_snapshot / __levia_hydrate`、`useResource` 传递指纹复用与持久化转发槽、Sink 层 HMR Host 复用 & Props Diff 代理<br>4. 对接 Vite Error Overlay 精确定位编译错误；将 `examples/particle-bench` 迁移至 `@levia/vite-plugin` | • 修改子组件样式/逻辑保存后：页面不刷新、无闪烁、DOM 原地复用（焦点/光标/滚动条不丢）、`useState / useList` 状态保留、`useResource`（WebSocket / RAF / GPU 资源）不断连且回调无缝写新表<br>• 刻意触发编译契约错误时，浏览器弹出带原 `.tsx` 精确行列号的代码红框 |
 | **D4（P2 · 进阶）** | DevTools 状态检查器与 HMR 边界增强 | 依赖 D3（`snapshot` 协议与插件） | 1. 轻量 `window.__LEVIA_DEVTOOLS__`（复用 `snapshot` 协议实时查看所有表行数、列值、资源句柄与算子触发次数）<br>2. HMR 异常自动安全回退与更细粒度的状态迁移提示 | • 零入侵开启/关闭，不影响生产构建 |
 
 ---
 
 ## 8. 杂项
 
-### 8.1 增量暂存更新 `x.update(fn)`
+### 8.1 增量暂存更新 `setX((staged) => ...)`
 
-多个回调需在同一逻辑步进前对同一基列累加修改时，可调用 `x.update(fn)`。调用时 `prev` 取当前暂存列 `col__next[row]` 的最新值，经定宽转换写回同一暂存列并置 `stagedColMask`（及 L2 脏行记录），在下一逻辑步进统一提交。
+多个回调需在同一逻辑步进前对同一基列累加修改时，可调用 `setX((staged) => ...)`。调用时 `staged` 取当前暂存列 `col__next[row]` 的最新值，经定宽转换写回同一暂存列并置 `stagedColMask`（及 L2 脏行记录），在下一逻辑步进统一提交。
 
-**`x.update(fn)` 不声明 `x.next`，也不授予读取 `x.next` 的词法权限**；`useResource.dispose` 与 `useMemo` 中禁止调用。
+`useResource.dispose` 与 `useMemo` 中禁止调用 `setX(...)`。
 
 | 每次回调语句（初值 0，同轮调 2 次） | 第 1 次后暂存值 | 第 2 次后暂存值 | 下一步进提交值 |
 | --- | ---: | ---: | ---: |
-| `x.next = x + 1` | 1 | 1 | 1 |
-| `x.update(prev => prev + 1)` | 1 | 2 | 2 |
+| `setX(x + 1)` | 1 | 1 | 1 |
+| `setX((staged) => staged + 1)` | 1 | 2 | 2 |
 
 ### 8.2 紧凑定宽标量类型（内存紧缺 / GPU 场景备用）
 
@@ -490,7 +488,7 @@ D1 编译器底座重构 & Source Map ──► D2 useResource 收口 & Dev 调�
 | `f32` / `f64` | `Float32Array` / `Float64Array` | 4 B / 8 B | `!Object.is(prev, curr)` |
 | `i64` / `u64` | `BigInt64Array` / `BigUint64Array` | 8 B | `!==` |
 
-- `Reactive<T>` 透传时要求精确位宽一致（例如 `Source<i32>` 不能传给 `Reactive<f32>` 或 `Reactive<number>`，但 `Source<f64>` 与 `Source<number>` 底层等价）。
+- `Reactive<T>` 透传时要求精确位宽一致（例如 `useState<i32>` 不能传给 `Reactive<f32>` 或 `Reactive<number>`，但 `useState<f64>` 与 `useState<number>` 底层等价）。
 
 ### 8.3 极低优先级 TODO
 

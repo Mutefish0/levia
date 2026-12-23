@@ -1,8 +1,13 @@
 import type { AtomicType } from "levia-js";
 import type { CompilerBackend } from "./backend.js";
+import type {
+  PartitionHeuristic,
+  PartitionHeuristicOptions,
+} from "./partition.js";
 
 export interface AtomicDeclIR {
   name: string;
+  setterName?: string;
   type: AtomicType;
   initExpr: string;
 }
@@ -195,6 +200,8 @@ export interface ParsedModule {
 }
 
 export interface CompileProgramOptions {
+  /** Pluggable Fiber-tree partitioning heuristic, options, or `false` to disable. */
+  partitionHeuristic?: PartitionHeuristic | PartitionHeuristicOptions | false;
   /** Optional pluggable renderer codegen backend (e.g. `dom()` from `@levia/dom/compiler`). Defaults to `createGenericBackend()`. */
   backend?: CompilerBackend;
   /** Additional non-compile-time imports from "levia-js" (e.g. flush, runWithMountScope) */
@@ -206,6 +213,8 @@ export interface CompileProgramOptions {
 }
 
 export interface ProjectLoader {
+  /** Pluggable Fiber-tree partitioning heuristic, options, or `false` to disable. */
+  partitionHeuristic?: PartitionHeuristic | PartitionHeuristicOptions | false;
   /** Optional pluggable renderer codegen backend (e.g. `dom()` from `@levia/dom/compiler`). */
   backend?: CompilerBackend;
   readFile(filePath: string): string;

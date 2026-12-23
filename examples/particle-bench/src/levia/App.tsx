@@ -8,7 +8,7 @@ import {
   useList,
   useMemo,
   useResource,
-  useSource,
+  useState,
   type Reactive,
 } from "levia-js";
 import {
@@ -87,10 +87,10 @@ function Particle({
   const { mx, my } = useContext(PointerCtx);
   const { mode, strength, slowMo } = useContext(ControlCtx);
 
-  const x = useSource<number>(initX);
-  const y = useSource<number>(initY);
-  const vx = useSource<number>(initVx);
-  const vy = useSource<number>(initVy);
+  const [x, setX] = useState<number>(initX);
+  const [y, setY] = useState<number>(initY);
+  const [vx, setVx] = useState<number>(initVx);
+  const [vy, setVy] = useState<number>(initVy);
 
   // 8-node derived reactive graph per particle
   const dx = useMemo<number>(() => mx - x);
@@ -143,10 +143,10 @@ function Particle({
       nextVy = -nextVy * BOUNCE;
     }
 
-    vx.next = nextVx;
-    vy.next = nextVy;
-    x.next = nextX;
-    y.next = nextY;
+    setVx(nextVx);
+    setVy(nextVy);
+    setX(nextX);
+    setY(nextY);
   }, [tick]);
 
   return (
@@ -159,20 +159,20 @@ function Particle({
 }
 
 export function LeviaSwarm(props: { config: SwarmConfig }) {
-  const count = useSource<number>(props.config.count);
-  const tick = useSource<number>(0);
-  const mx = useSource<number>(STAGE_W * 0.5);
-  const my = useSource<number>(STAGE_H * 0.5);
-  const mode = useSource<number>(props.config.mode);
-  const strength = useSource<number>(BASE_STRENGTH);
-  const slowMo = useSource<number>(0);
+  const [count, setCount] = useState<number>(props.config.count);
+  const [tick, setTick] = useState<number>(0);
+  const [mx, setMx] = useState<number>(STAGE_W * 0.5);
+  const [my, setMy] = useState<number>(STAGE_H * 0.5);
+  const [mode, setMode] = useState<number>(props.config.mode);
+  const [strength, setStrength] = useState<number>(BASE_STRENGTH);
+  const [slowMo, setSlowMo] = useState<number>(0);
 
   const particles = useList<ParticleItem>(makeListItems(props.config.count));
 
   function setParticleCount(nextCount: number) {
     const cur = particles.length;
     if (nextCount === cur) return;
-    count.next = nextCount;
+    setCount(nextCount);
     props.config.onCountChange(nextCount);
     if (nextCount > cur) {
       const added = makeListItems(nextCount - cur, cur);
@@ -188,7 +188,7 @@ export function LeviaSwarm(props: { config: SwarmConfig }) {
   }
 
   function setFieldMode(nextMode: SwarmMode) {
-    mode.next = nextMode;
+    setMode(nextMode);
     props.config.onModeChange(nextMode);
   }
 
@@ -196,7 +196,7 @@ export function LeviaSwarm(props: { config: SwarmConfig }) {
     () => {
       const state = { rafId: 0 };
       const frame = () => {
-        tick.next = tick + 1;
+        setTick(tick + 1);
         state.rafId = requestAnimationFrame(frame);
       };
       state.rafId = requestAnimationFrame(frame);
@@ -216,16 +216,16 @@ export function LeviaSwarm(props: { config: SwarmConfig }) {
         } else if (e.key === "1") setFieldMode(1);
         else if (e.key === "2") setFieldMode(0);
         else if (e.key === "3") setFieldMode(2);
-        else if (e.key === "Shift") strength.next = BOOST_STRENGTH;
-        else if (e.key === "Control") slowMo.next = 1;
+        else if (e.key === "Shift") setStrength(BOOST_STRENGTH);
+        else if (e.key === "Control") setSlowMo(1);
       };
       const onKeyUp = (e: KeyboardEvent) => {
-        if (e.key === "Shift") strength.next = BASE_STRENGTH;
-        else if (e.key === "Control") slowMo.next = 0;
+        if (e.key === "Shift") setStrength(BASE_STRENGTH);
+        else if (e.key === "Control") setSlowMo(0);
       };
       const onBlur = () => {
-        strength.next = BASE_STRENGTH;
-        slowMo.next = 0;
+        setStrength(BASE_STRENGTH);
+        setSlowMo(0);
       };
       window.addEventListener("keydown", onKeyDown);
       window.addEventListener("keyup", onKeyUp);
@@ -286,8 +286,8 @@ export function LeviaSwarm(props: { config: SwarmConfig }) {
         className="stage-wrap"
         onPointerMove={(e: PointerEvent) => {
           const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-          mx.next = Math.max(0, Math.min(STAGE_W, e.clientX - rect.left));
-          my.next = Math.max(0, Math.min(STAGE_H, e.clientY - rect.top));
+          setMx(Math.max(0, Math.min(STAGE_W, e.clientX - rect.left)));
+          setMy(Math.max(0, Math.min(STAGE_H, e.clientY - rect.top)));
         }}
       >
         <ControlCtx.Provider mode={mode} strength={strength} slowMo={slowMo}>

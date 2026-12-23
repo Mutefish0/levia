@@ -376,8 +376,9 @@ export function planSteadyGroups(
 }
 
 /**
- * Pure CSE for single- and multi-level ancestor row lookups inside any loop body of a `<List>` child table.
- * Walks up the `parentTableIdx` chain, extracting `__pRow`, `__pRow1`, ... whenever a lookup appears >= 2 times.
+ * Pure CSE for direct 1-hop ancestor row lookups inside any loop body of a `<List>` child table.
+ * Extracts `__pRow` (direct parent via `__parentId`) and `__aRow_<k>` (ancestor k via `__ancId_<k>`)
+ * whenever a lookup appears >= 2 times.
  */
 export function applyParentRowCSE(
   tables: readonly TableSpec[],
@@ -390,23 +391,31 @@ export function applyParentRowCSE(
 
   let out = bodyLines;
   const insertedDecls: string[] = [];
-  let curTable: TableSpec = table;
-  let curRowVar = "__r";
-  let level = 0;
 
-  while (curTable.isLoop && curTable.parentTableIdx !== undefined) {
-    const pTable = tables[curTable.parentTableIdx];
+  const candidates: Array<{ ancIdx: number; fkCol: string; rowVarName: string }> = [
+    { ancIdx: table.parentTableIdx, fkCol: "__parentId", rowVarName: "__pRow" },
+  ];
+  for (const ancIdx of [...table.ancestorIdCols].sort((a, b) => a - b)) {
+    candidates.push({
+      ancIdx,
+      fkCol: `__ancId_${ancIdx}`,
+      rowVarName: `__aRow_${ancIdx}`,
+    });
+  }
+
+  for (const { ancIdx, fkCol, rowVarName } of candidates) {
+    const ancTable = tables[ancIdx];
     const pIdToRowDecl = decls.find((d) =>
-      d.endsWith(`= ${pTable.archVar}.idToRow;`),
+      d.endsWith(`= ${ancTable.archVar}.idToRow;`),
     );
-    const pIdColDecl = decls.find((d) =>
-      d.endsWith(`= ${curTable.archVar}.cols.__parentId;`),
+    const fkColDecl = decls.find((d) =>
+      d.endsWith(`= ${table.archVar}.cols.${fkCol};`),
     );
-    if (!pIdToRowDecl || !pIdColDecl) break;
+    if (!pIdToRowDecl || !fkColDecl) continue;
 
     const pIdToRowVar = pIdToRowDecl.match(/const (\w+)/)![1];
-    const pIdColVar = pIdColDecl.match(/const (\w+)/)![1];
-    const parentRowExpr = `${pIdToRowVar}[${pIdColVar}[${curRowVar}]]`;
+    const fkColVar = fkColDecl.match(/const (\w+)/)![1];
+    const parentRowExpr = `${pIdToRowVar}[${fkColVar}[__r]]`;
 
     let hits = 0;
     for (const l of out) {
@@ -416,15 +425,10 @@ export function applyParentRowCSE(
         idx = l.indexOf(parentRowExpr, idx + parentRowExpr.length);
       }
     }
-    if (hits < 2) break;
+    if (hits < 2) continue;
 
-    const rowVarName = level === 0 ? "__pRow" : `__pRow${level}`;
     out = out.map((l) => l.replaceAll(parentRowExpr, rowVarName));
     insertedDecls.push(`${insertIndent}const ${rowVarName} = ${parentRowExpr};`);
-
-    curTable = pTable;
-    curRowVar = rowVarName;
-    level++;
   }
 
   if (insertedDecls.length === 0) return bodyLines;
@@ -449,5 +453,128 @@ export function applyParentRowCSE(
   if (insertAt !== -1) {
     out.splice(insertAt + 1, 0, ...insertedDecls);
   }
+  return out;
+}
+
+/**
+ * Zero-hop Singleton Root Fast Path:
+ * When a steady-state child loop reads from the root table (`tables[0]`), guard with
+ * `if (Root_Table.count === 1)`: replace root row lookups with constant `0`, hoist
+ * read-only root column loads (`const __r0_i = __lK[0]`) outside the `for` loop, and
+ * hoist a top-level loop-invariant `if (...)` guard outside the `for` loop.
+ * Falls back to the O(1) 1-hop `__parentId`/`__ancId_0` loop if `Root_Table.count !== 1`.
+ */
+export function applySingletonRootFastPath(
+  tables: readonly TableSpec[],
+  table: TableSpec,
+  decls: string[],
+  bodyLines: string[],
+  indent: string,
+): string[] {
+  const rootTable = tables[0];
+  if (!table.isLoop || !rootTable || rootTable.isLoop) return bodyLines;
+
+  const isDirectRoot = table.parentTableIdx === 0;
+  if (!isDirectRoot && !table.ancestorIdCols.has(0)) return bodyLines;
+
+  const rootFkCol = isDirectRoot ? "__parentId" : "__ancId_0";
+  const rootRowVar = isDirectRoot ? "__pRow" : "__aRow_0";
+
+  const rootIdToRowDecl = decls.find((d) =>
+    d.endsWith(`= ${rootTable.archVar}.idToRow;`),
+  );
+  const rootFkColDecl = decls.find((d) =>
+    d.endsWith(`= ${table.archVar}.cols.${rootFkCol};`),
+  );
+  if (!rootIdToRowDecl || !rootFkColDecl) return bodyLines;
+
+  const rootIdToRowVar = rootIdToRowDecl.match(/const (\w+)/)![1];
+  const rootFkColVar = rootFkColDecl.match(/const (\w+)/)![1];
+  const inlineLookup = `${rootIdToRowVar}[${rootFkColVar}[__r]]`;
+  const extractedDeclPrefix = `const ${rootRowVar} = ${inlineLookup};`;
+
+  const usesRoot = bodyLines.some(
+    (l) => l.includes(inlineLookup) || l.includes(extractedDeclPrefix),
+  );
+  if (!usesRoot) return bodyLines;
+
+  // Build fast-path body with root row = 0
+  const rootRowWordRe = new RegExp(`\\b${rootRowVar}\\b`, "g");
+  let fastBody: string[] = [];
+  for (const line of bodyLines) {
+    if (line.trim() === extractedDeclPrefix) continue;
+    fastBody.push(
+      line.replaceAll(inlineLookup, "0").replace(rootRowWordRe, "0"),
+    );
+  }
+
+  // Hoist read-only root column loads `__lK[0]` outside the loop
+  const rootColRe = new RegExp(
+    `^\\s*const (\\w+) = ${rootTable.archVar}\\.cols\\.([\\w$]+);$`,
+  );
+  const fastPreLoop: string[] = [];
+  let r0Seq = 0;
+  for (const d of decls) {
+    const m = d.match(rootColRe);
+    if (!m) continue;
+    const colVar = m[1];
+    const access = `${colVar}[0]`;
+    if (!fastBody.some((l) => l.includes(access))) continue;
+    // Skip hoisting if this root column is mutated inside the loop
+    const writeRe = new RegExp(
+      `\\b${colVar}\\[0\\]\\s*(?:=(?!=)|\\+=|-=|\\*=|\\|=|&=|\\+\\+|--)|(?:\\+\\+|--)\\s*${colVar}\\[0\\]`,
+    );
+    if (fastBody.some((l) => writeRe.test(l))) continue;
+    const scalarVar = `__r0_${r0Seq++}`;
+    fastPreLoop.push(`${indent}  const ${scalarVar} = ${access};`);
+    fastBody = fastBody.map((l) => l.replaceAll(access, scalarVar));
+  }
+
+  // Hoist a single top-level loop-invariant `if (<cond>) { ... }` guard outside the `for` loop
+  if (
+    fastBody.length >= 4 &&
+    fastBody[0].trimStart().startsWith("for (let ") &&
+    fastBody[fastBody.length - 1].trim() === "}" &&
+    fastBody[1].trimStart().startsWith("if (") &&
+    fastBody[1].trimEnd().endsWith(") {") &&
+    fastBody[fastBody.length - 2].trim() === "}"
+  ) {
+    // Verify fastBody[1] closes at fastBody[fastBody.length - 2] (not earlier)
+    let depth = 0;
+    let closesEarly = false;
+    for (let i = 1; i < fastBody.length - 1; i++) {
+      for (const ch of fastBody[i]) {
+        if (ch === "{") depth++;
+        else if (ch === "}") depth--;
+      }
+      if (depth === 0 && i < fastBody.length - 2) {
+        closesEarly = true;
+        break;
+      }
+    }
+    const ifHeader = fastBody[1].trim();
+    const condExpr = ifHeader.slice(4, -3);
+    const isLoopInvariant =
+      !closesEarly &&
+      !/\b__r\b|\b__di\b|\b__pRow\b|\b__aRow_\d+\b|\b__l\d+\b/.test(condExpr);
+    if (isLoopInvariant) {
+      const inner = fastBody.slice(2, -2).map((l) => (l.startsWith("  ") ? l.slice(2) : l));
+      fastBody = [
+        `${indent}${ifHeader}`,
+        `  ${fastBody[0]}`,
+        ...inner.map((l) => `  ${l}`),
+        `  ${fastBody[fastBody.length - 1]}`,
+        `${indent}}`,
+      ];
+    }
+  }
+
+  const out: string[] = [];
+  out.push(`${indent}if (${rootTable.archVar}.count === 1) {`);
+  for (const l of fastPreLoop) out.push(l);
+  for (const l of fastBody) out.push(`  ${l}`);
+  out.push(`${indent}} else {`);
+  for (const l of bodyLines) out.push(`  ${l}`);
+  out.push(`${indent}}`);
   return out;
 }

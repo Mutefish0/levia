@@ -17,8 +17,8 @@ export interface ColumnRef {
 }
 
 export interface PropBinding {
-  kind: "reactive" | "listId" | "callback" | "plain" | "frozen";
-  /** For reactive prop: points directly to source column */
+  kind: "reactive" | "setter" | "listId" | "callback" | "plain" | "frozen";
+  /** For reactive or setter prop: points directly to source column */
   colRef?: ColumnRef;
   /** Dynamic emitter for cross-table / nested-safe access */
   emitAccess?: (
@@ -133,6 +133,8 @@ export interface TableSpec {
   hosts: FlattenedHost[];
   resources: FlattenedResource[];
   staticCols: Set<string>;
+  /** Ancestor table indices (depth >= 2) requiring a direct __ancId_<idx> u32 foreign-key column */
+  ancestorIdCols: Set<number>;
   /** Segment indices belonging to this table in execution order */
   segmentIndices: number[];
 }
@@ -259,6 +261,22 @@ export function isExactInequalitySafe(type: AtomicType): boolean {
   return type !== "f32" && type !== "f64";
 }
 
+export function ensureAncestorIdCol(
+  tables: readonly TableSpec[],
+  fromTableIdx: number,
+  targetTableIdx: number,
+): void {
+  let curIdx = fromTableIdx;
+  while (curIdx !== targetTableIdx) {
+    const cur = tables[curIdx];
+    if (cur.parentTableIdx === undefined || cur.parentTableIdx === targetTableIdx) {
+      break;
+    }
+    cur.ancestorIdCols.add(targetTableIdx);
+    curIdx = cur.parentTableIdx;
+  }
+}
+
 export function makeAncestorIdExpr(
   tables: readonly TableSpec[],
   targetTableIdx: number,
@@ -272,21 +290,15 @@ export function makeAncestorIdExpr(
       ? idVar
       : `${tables[fromTableIdx].archVar}.rowToId[${rowVar}]`;
   }
-  let curTableIdx = fromTableIdx;
-  let curRow = nested
-    ? `${tables[fromTableIdx].archVar}.idToRow[${idVar}]`
+  const fromTable = tables[fromTableIdx];
+  const curRow = nested
+    ? `${fromTable.archVar}.idToRow[${idVar}]`
     : rowVar;
-  let pidExpr = idVar;
-  while (curTableIdx !== targetTableIdx) {
-    const curTable = tables[curTableIdx];
-    const pIdx = curTable.parentTableIdx!;
-    pidExpr = `${curTable.archVar}.cols.__parentId[${curRow}]`;
-    curTableIdx = pIdx;
-    if (curTableIdx !== targetTableIdx) {
-      curRow = `${tables[curTableIdx].archVar}.idToRow[${pidExpr}]`;
-    }
+  if (fromTable.parentTableIdx === targetTableIdx) {
+    return `${fromTable.archVar}.cols.__parentId[${curRow}]`;
   }
-  return pidExpr;
+  ensureAncestorIdCol(tables, fromTableIdx, targetTableIdx);
+  return `${fromTable.archVar}.cols.__ancId_${targetTableIdx}[${curRow}]`;
 }
 
 export function makeRowAccessExpr(
@@ -305,20 +317,19 @@ export function makeRowAccessExpr(
     }
     return `${targetTable.archVar}.cols.${colName}[${rowVar}]`;
   }
-  // Cross-table access: walk __parentId chain from fromTableIdx up to targetTableIdx
-  let curTableIdx = fromTableIdx;
-  let curRow = nested
-    ? `${tables[fromTableIdx].archVar}.idToRow[${idVar}]`
+  // Direct O(1) 1-hop cross-table access via __parentId (depth 1) or __ancId_<k> (depth >= 2)
+  const fromTable = tables[fromTableIdx];
+  const curRow = nested
+    ? `${fromTable.archVar}.idToRow[${idVar}]`
     : rowVar;
-  while (curTableIdx !== targetTableIdx) {
-    const curTable = tables[curTableIdx];
-    const pIdx = curTable.parentTableIdx!;
-    const pTable = tables[pIdx];
-    const pidExpr = `${curTable.archVar}.cols.__parentId[${curRow}]`;
-    curRow = `${pTable.archVar}.idToRow[${pidExpr}]`;
-    curTableIdx = pIdx;
+  let pidExpr: string;
+  if (fromTable.parentTableIdx === targetTableIdx) {
+    pidExpr = `${fromTable.archVar}.cols.__parentId[${curRow}]`;
+  } else {
+    ensureAncestorIdCol(tables, fromTableIdx, targetTableIdx);
+    pidExpr = `${fromTable.archVar}.cols.__ancId_${targetTableIdx}[${curRow}]`;
   }
-  return `${targetTable.archVar}.cols.${colName}[${curRow}]`;
+  return `${targetTable.archVar}.cols.${colName}[${targetTable.archVar}.idToRow[${pidExpr}]]`;
 }
 
 export function hoistLoopAccesses(

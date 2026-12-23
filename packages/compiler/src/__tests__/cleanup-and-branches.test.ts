@@ -19,10 +19,10 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
 
     try {
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useResource, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, useResource, type i32 } from "levia-js";
 
         export function Panel(props: { log: (msg: string) => void }) {
-          const count = useSource<i32>(0);
+          const [count, setCount] = useState<i32>(0);
           const doubled = useMemo<i32>(() => count * 2);
 
           useEffect(() => {
@@ -36,7 +36,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
             },
           );
 
-          return <host value={doubled} onInc={() => { count.next = count + 1; }} />;
+          return <host value={doubled} onInc={() => { setCount(count + 1); }} />;
         }
       `);
 
@@ -66,13 +66,13 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
   it("supports typed resource handles, LIFO disposal order, direct fn refs, and null/undefined handles", () => {
     const events: string[] = [];
     const mod = loadSource(`
-      import { useSource, useEffect, useResource, type i32 } from "levia-js";
+      import { useState, useEffect, useResource, type i32 } from "levia-js";
 
       export function GlCanvas(props: {
         log: (msg: string) => void;
         release: (tag: string) => void;
       }) {
-        const tick = useSource<i32>(0);
+        const [tick, setTick] = useState<i32>(0);
 
         const gl = useResource(
           () => {
@@ -106,7 +106,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
           props.log("draw:" + gl.tag + "+" + vbo + ":" + tick);
         }, [tick]);
 
-        return <host onTick={() => { tick.next = tick + 1; }} />;
+        return <host onTick={() => { setTick(tick + 1); }} />;
       }
     `);
 
@@ -140,7 +140,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
   it("disposes <If> branch resources in LIFO order on branch exit", () => {
     const events: string[] = [];
     const mod = loadSource(`
-      import { useSource, useResource, If, type bool } from "levia-js";
+      import { useState, useResource, If, type bool } from "levia-js";
 
       function Sub(props: { log: (msg: string) => void }) {
         const a = useResource(() => "A", (res) => props.log("dispose:" + res));
@@ -150,10 +150,10 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
       }
 
       export function App(props: { log: (msg: string) => void }) {
-        const show = useSource<bool>(true);
+        const [show, setShow] = useState<bool>(true);
         return (
           <>
-            <host onHide={() => { show.next = false; }} />
+            <host onHide={() => { setShow(false); }} />
             <If when={show}>
               <Sub log={props.log} />
             </If>
@@ -172,10 +172,10 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
     expect(() =>
       compile(
         `
-        import { useSource, useResource, type i32 } from "levia-js";
+        import { useState, useResource, type i32 } from "levia-js";
         export function BadDirect() {
-          const x = useSource<i32>(0);
-          useResource(() => 0, () => { x.next = 1; });
+          const [x, setX] = useState<i32>(0);
+          useResource(() => 0, () => { setX(1); });
           return <host x={x} />;
         }
         `,
@@ -186,10 +186,10 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
     expect(() =>
       compile(
         `
-        import { useSource, useResource, type i32 } from "levia-js";
+        import { useState, useResource, type i32 } from "levia-js";
         export function BadIndirect() {
-          const x = useSource<i32>(0);
-          function mutate() { x.next = 1; }
+          const [x, setX] = useState<i32>(0);
+          function mutate() { setX(1); }
           useResource(() => 0, () => { mutate(); });
           return <host x={x} />;
         }
@@ -252,13 +252,13 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
 describe("Levia Design 3.3: Nested <If> Branch Generational Isolation", () => {
   it("invalidates inner branch callbacks when inner exits OR when outer exits while inner condition stays true", () => {
     const mod = loadSource(`
-      import { useSource, If, type bool, type i32 } from "levia-js";
+      import { useState, If, type bool, type i32 } from "levia-js";
 
       export function Nested() {
-        const showA = useSource<bool>(true);
-        const showB = useSource<bool>(true);
-        const val = useSource<i32>(0);
-        const sib = useSource<i32>(0);
+        const [showA, setShowA] = useState<bool>(true);
+        const [showB, setShowB] = useState<bool>(true);
+        const [val, setVal] = useState<i32>(0);
+        const [sib, setSib] = useState<i32>(0);
 
         return (
           <>
@@ -266,13 +266,13 @@ describe("Levia Design 3.3: Nested <If> Branch Generational Isolation", () => {
               kind="root"
               val={val}
               sib={sib}
-              onToggleA={() => { showA.next = !showA; }}
-              onToggleB={() => { showB.next = !showB; }}
-              onSibInc={() => { sib.next = sib + 1; }}
+              onToggleA={() => { setShowA(!showA); }}
+              onToggleB={() => { setShowB(!showB); }}
+              onSibInc={() => { setSib(sib + 1); }}
             />
             <If when={showA}>
               <If when={showB}>
-                <host kind="B" val={val} onWrite={(n: number) => { val.next = n; }} />
+                <host kind="B" val={val} onWrite={(n: number) => { setVal(n); }} />
               </If>
             </If>
           </>

@@ -3,20 +3,30 @@ import type {
   CompileResult,
   ComponentIR,
 } from "./ir.js";
+import { partitionProgram } from "./partition.js";
 import { flattenProgram } from "./flatten.js";
 import { optimizeProgram } from "./optimize.js";
 import { emitProgram } from "./emit.js";
 
 /**
  * Whole-program Levia compiler pipeline:
- *   ComponentIR[] -> flattenProgram -> optimizeProgram -> emitProgram
+ *   ComponentIR[] -> partitionProgram (Fiber-tree heuristic) -> flattenProgram -> optimizeProgram -> emitProgram
  */
 export function compileProgram(
   components: ComponentIR[],
   entryName?: string,
   options?: CompileProgramOptions,
 ): CompileResult {
-  const flattened = flattenProgram(components, entryName, options?.contexts);
+  const partitioned = partitionProgram(
+    components,
+    entryName,
+    options?.partitionHeuristic,
+  );
+  const flattened = flattenProgram(
+    partitioned.components,
+    entryName,
+    options?.contexts,
+  );
   const optimized = optimizeProgram(flattened);
   const result = emitProgram(optimized, options);
   return {

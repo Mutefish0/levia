@@ -8,7 +8,7 @@ describe("Levia 1-Level Props Destructuring", () => {
     const log: string[] = [];
 
     const mod = loadSource(`
-      import { useSource, useMemo, useEffect, type Reactive, type i32 } from "levia-js";
+      import { useState, useMemo, useEffect, type Reactive, type i32 } from "levia-js";
 
       function Leaf({ val }: { val: Reactive<i32> }) {
         return <host leafVal={val} />;
@@ -38,12 +38,12 @@ describe("Levia 1-Level Props Destructuring", () => {
       }
 
       export function App({ prefix, onLog }: { prefix: string; onLog: (s: string) => void }) {
-        const count = useSource<i32>(1);
+        const [count, setCount] = useState<i32>(1);
         return (
           <Display
             label={prefix}
             count={count}
-            onInc={() => { count.next = count + 1; }}
+            onInc={() => { setCount(count + 1); }}
             onLog={onLog}
           />
         );
@@ -89,16 +89,16 @@ describe("Levia 1-Level Props Destructuring", () => {
 
     expect(() =>
       compile(`
-        import { useSource, type Reactive, type i32 } from "levia-js";
+        import { useState, type Reactive, type i32 } from "levia-js";
         function Child({ c }: { c: Reactive<i32> }) {
-          return <host onClick={() => { c.next = 2; }} />;
+          return <host onClick={() => { c = 2; }} />;
         }
         export function App() {
-          const x = useSource<i32>(1);
+          const [x, setX] = useState<i32>(1);
           return <Child c={x} />;
         }
       `),
-    ).toThrow(/read-only|readonly|\.next/i);
+    ).toThrow(/Cannot assign directly|read-only/i);
   });
 });
 
@@ -110,7 +110,7 @@ describe("Levia Compile-Time Context API (createContext / Provider / useContext)
       import {
         createContext,
         useContext,
-        useSource,
+        useState,
         useMemo,
         useEffect,
         type Reactive,
@@ -150,13 +150,13 @@ describe("Levia Compile-Time Context API (createContext / Provider / useContext)
       }
 
       export function App(props: { onLog: (s: string) => void }) {
-        const color = useSource<string>("dark");
+        const [color, setColor] = useState<string>("dark");
         return (
           <ThemeCtx.Provider
             color={color}
             fontSize={14}
             onToggle={() => {
-              color.next = color === "dark" ? "light" : "dark";
+              setColor(color === "dark" ? "light" : "dark");
             }}
           >
             <MiddleWrapper onLog={props.onLog} />
@@ -183,7 +183,7 @@ describe("Levia Compile-Time Context API (createContext / Provider / useContext)
       import {
         createContext,
         useContext,
-        useSource,
+        useState,
         useEffect,
         useList,
         List,
@@ -207,14 +207,14 @@ describe("Levia Compile-Time Context API (createContext / Provider / useContext)
       }
 
       export function App(props: { onLog: (s: string) => void }) {
-        const outerColor = useSource<string>("dark");
-        const innerColor = useSource<string>("blue");
+        const [outerColor, setOuterColor] = useState<string>("dark");
+        const [innerColor, setInnerColor] = useState<string>("blue");
         const rows = useList<Row>([{ idTag: 1 }, { idTag: 2 }]);
         return (
           <>
             <host
-              onOuter={() => { outerColor.next = "light"; }}
-              onInner={() => { innerColor.next = "green"; }}
+              onOuter={() => { setOuterColor("light"); }}
+              onInner={() => { setInnerColor("green"); }}
             />
             <ThemeCtx.Provider color={outerColor} fontSize={12}>
               <List of={rows}>
@@ -268,15 +268,15 @@ describe("Levia Compile-Time Context API (createContext / Provider / useContext)
           }
         `,
         "src/App.tsx": `
-          import { useSource } from "levia-js";
+          import { useState } from "levia-js";
           import { ThemeCtx } from "./theme";
           import { Button } from "./Button";
 
           export function App(props: { onLog: (s: string) => void }) {
-            const color = useSource<string>("ocean");
+            const [color, setColor] = useState<string>("ocean");
             return (
               <>
-                <host onSwitch={() => { color.next = "sunset"; }} />
+                <host onSwitch={() => { setColor("sunset"); }} />
                 <ThemeCtx.Provider color={color} fontSize={16}>
                   <Button onLog={props.onLog} />
                 </ThemeCtx.Provider>
@@ -315,14 +315,14 @@ describe("Levia Compile-Time Context API (createContext / Provider / useContext)
     // Missing required field on Provider
     expect(() =>
       compile(`
-        import { createContext, useContext, useSource, type Reactive } from "levia-js";
+        import { createContext, useContext, useState, type Reactive } from "levia-js";
         const ThemeCtx = createContext<{ color: Reactive<string>; fontSize: number }>();
         function Child() {
           const { color } = useContext(ThemeCtx);
           return <host c={color} />;
         }
         export function App() {
-          const color = useSource<string>("dark");
+          const [color, setColor] = useState<string>("dark");
           return (
             <ThemeCtx.Provider color={color}>
               <Child />
@@ -346,7 +346,7 @@ describe("Levia Compile-Time Context API (createContext / Provider / useContext)
     // Static context field in useEffect deps
     expect(() =>
       compile(`
-        import { createContext, useContext, useEffect, useSource, type Reactive } from "levia-js";
+        import { createContext, useContext, useEffect, useState, type Reactive } from "levia-js";
         const ThemeCtx = createContext<{ color: Reactive<string>; fontSize: number }>();
         function Child() {
           const { fontSize } = useContext(ThemeCtx);
@@ -356,7 +356,7 @@ describe("Levia Compile-Time Context API (createContext / Provider / useContext)
           return <host />;
         }
         export function App() {
-          const color = useSource<string>("dark");
+          const [color, setColor] = useState<string>("dark");
           return (
             <ThemeCtx.Provider color={color} fontSize={14}>
               <Child />
@@ -380,7 +380,7 @@ describe("Levia Compile-Time Context API (createContext / Provider / useContext)
 
   it("rewrites useEffect early return to zero-closure labeled block across mount, update, loops, try/finally, return expr, nested fns, and <List>", () => {
     const src = `
-      import { useSource, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+      import { useState, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
       type Item = { idTag: i32 };
 
@@ -413,11 +413,11 @@ describe("Levia Compile-Time Context API (createContext / Provider / useContext)
       }
 
       export function App(props: { onLog: (s: string) => void }) {
-        const tick = useSource<i32>(0);
+        const [tick, setTick] = useState<i32>(0);
         const rows = useList<Item>([{ idTag: 1 }, { idTag: 2 }]);
         return (
           <>
-            <host val={tick} onTick={() => { tick.next = tick + 1; }} />
+            <host val={tick} onTick={() => { setTick(tick + 1); }} />
             <List of={rows}>
               {(r) => <Row tag={r.idTag} tick={tick} onLog={props.onLog} />}
             </List>
@@ -472,10 +472,10 @@ describe("Levia Compile-Time Context API (createContext / Provider / useContext)
 
   it("avoids label collision when user code already defines __eff: and handles return object literal", () => {
     const src = `
-      import { useSource, useEffect, type i32 } from "levia-js";
+      import { useState, useEffect, type i32 } from "levia-js";
 
       export function App(props: { onLog: (s: string) => void }) {
-        const n = useSource<i32>(0);
+        const [n, setN] = useState<i32>(0);
         useEffect(() => {
           __eff: {
             if (n === 1) break __eff;
@@ -483,7 +483,7 @@ describe("Levia Compile-Time Context API (createContext / Provider / useContext)
           }
           props.onLog("after:" + n);
         }, [n]);
-        return <host onInc={() => { n.next = n + 1; }} />;
+        return <host onInc={() => { setN(n + 1); }} />;
       }
     `;
 

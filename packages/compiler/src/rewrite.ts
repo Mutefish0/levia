@@ -6,23 +6,27 @@ export type WriteContext = "pipeline" | "external";
 export type NextPolicy = "callback" | "init" | "readonly";
 
 export interface ReactiveRewriteOptions {
-  /** 外层作用域中所有响应式变量名（useSource / useMemo / Reactive<T> props） */
+  /** 外层作用域中所有响应式变量名（useState / useMemo / Reactive<T> props） */
   reactiveVars: ReadonlySet<string>;
-  /** 只读响应式变量名（如 useMemo、原子 prop），禁止读写 .next 或调用 .update */
+  /** 外层作用域中的状态写入函数映射：setterName -> setterKey */
+  setterVars?: ReadonlyMap<string, string>;
+  /** 可选成员形式的状态写入函数解析（如 props.onUpdate / ctx.setTotal） */
+  resolveMemberSetter?: (objName: string, propName: string) => string | undefined;
+  /** 只读响应式变量名（如 useMemo、原子 prop），禁止直接写入 */
   readonlyVars?: ReadonlySet<string>;
   /**
-   * reactiveVars 所属的 periscopic Scope：
-   * - 传入 null / "external"（默认）：分析独立子树，reactiveVars 声明在子树外部
+   * reactiveVars / setterVars 所属的 periscopic Scope：
+   * - 传入 null / "external"（默认）：分析独立子树，声明在子树外部
    * - 传入 "root" 或组件根 Scope：分析完整组件体
    */
   reactiveOwnerScope?: "external" | "root" | Scope | null;
   /** 根节点处的初始写入上下文（useEffect 顶层为 "pipeline"，事件/外部回调为 "external"） */
   initialWriteContext?: WriteContext;
   /**
-   * .next / .update 访问策略：
-   * - "callback"（默认）：顶层及嵌套回调均允许写入 .next / .update
-   * - "init"：顶层禁止读写 .next / .update，但允许在嵌套回调（登记的事件/定时器）中使用
-   * - "readonly"：任意深度均禁止读写 .next / .update（Memo / 模板求值 / useResource dispose）
+   * 状态写入策略：
+   * - "callback"（默认）：顶层及嵌套回调均允许调用 setter
+   * - "init"：顶层禁止调用 setter，但允许在嵌套回调（登记的事件/定时器）中使用
+   * - "readonly"：任意深度均禁止调用 setter（Memo / 模板求值 / useResource dispose）
    */
   nextPolicy?: NextPolicy;
   /** 禁止时的语义说明，用于错误提示 */
@@ -34,21 +38,21 @@ export interface ReactiveRewriteOptions {
   emitField?: (name: string, key: string, nested: boolean) => string | undefined;
   /** 读取已提交的当前值 x */
   emitRead: (name: string, nested: boolean) => string;
-  /** 读取当前块已声明权限的暂存值 x.next */
-  emitReadNext?: (name: string, nested: boolean) => string;
-  /** 生成 x.next = rhs 或 x.next op= rhs 写入代码 */
+  /** 生成 setX(value) 写入代码 */
   emitAssign: (
     name: string,
     operator: string,
     rhsCode: string,
     context: WriteContext,
   ) => string;
-  /** 生成 x.update(fn) 增量更新代码 */
+  /** 生成 setX((staged) => ...) 增量更新代码 */
   emitUpdateFn?: (
     name: string,
     fnCode: string,
     context: WriteContext,
   ) => string;
+  /** 将逃逸为值的 setX 改写为按需缓存的列读取（不提供时禁止作为值传递） */
+  emitSetterValue?: (name: string, nested: boolean) => string;
 }
 
 export interface ReactiveRewriteResult {
@@ -96,13 +100,13 @@ const FUNCTION_NODES = new Set<string>([
   "ArrowFunctionExpression",
 ]);
 
-const LOOP_NODES = new Set<string>([
-  "ForStatement",
-  "ForInStatement",
-  "ForOfStatement",
-  "WhileStatement",
-  "DoWhileStatement",
-]);
+function unwrapParens(node: any): any {
+  let cur = node;
+  while (cur && cur.type === "ParenthesizedExpression") {
+    cur = cur.expression;
+  }
+  return cur;
+}
 
 function collectPatternIdentifiers(pattern: any, out: any[]): void {
   if (!pattern) return;
@@ -178,20 +182,6 @@ function applyPatches(
   return result;
 }
 
-function isIsolatedBranchBody(node: any, parent: any): boolean {
-  if (!parent || node.type === "BlockStatement") return false;
-  if (
-    parent.type === "IfStatement" &&
-    (parent.consequent === node || parent.alternate === node)
-  ) {
-    return true;
-  }
-  if (LOOP_NODES.has(parent.type) && parent.body === node) {
-    return true;
-  }
-  return false;
-}
-
 export function rewriteScopeAware(
   ast: any,
   source: string,
@@ -223,62 +213,53 @@ export function rewriteScopeAware(
     set.add(ctx);
   }
 
-  function isReactive(
+  function isOuterName(
     name: string,
     scope: Scope,
     extraShadows: ReadonlyArray<ReadonlySet<string>>,
   ): boolean {
-    if (!options.reactiveVars.has(name)) return false;
     for (let i = extraShadows.length - 1; i >= 0; i--) {
       if (extraShadows[i].has(name)) return false;
     }
     return scope.find_owner(name) === reactiveOwnerScope;
   }
 
-  function isReactiveMember(
-    node: any,
-    propName: string,
+  function isReactive(
+    name: string,
+    scope: Scope,
+    extraShadows: ReadonlyArray<ReadonlySet<string>>,
+  ): boolean {
+    return options.reactiveVars.has(name) && isOuterName(name, scope, extraShadows);
+  }
+
+  function isSetter(
+    name: string,
     scope: Scope,
     extraShadows: ReadonlyArray<ReadonlySet<string>>,
   ): boolean {
     return (
-      node?.type === "MemberExpression" &&
-      !node.computed &&
-      node.object?.type === "Identifier" &&
-      node.property?.type === "Identifier" &&
-      node.property.name === propName &&
-      isReactive(node.object.name, scope, extraShadows)
+      Boolean(options.setterVars?.has(name)) &&
+      isOuterName(name, scope, extraShadows)
     );
   }
 
-  function assertCanAccessNext(name: string, fnDepth: number): void {
-    if (options.readonlyVars?.has(name)) {
-      throw new Error(
-        `[Levia Compiler] "${name}" is read-only and has no ".next" handle.`,
-      );
-    }
+  function assertCanWrite(setterName: string, fnDepth: number): void {
     if (nextPolicy === "readonly") {
       throw new Error(
-        `[Levia Compiler] Cannot access "${name}.next" in ${nextPolicyLabel}.`,
+        `[Levia Compiler] Cannot call "${setterName}()" in ${nextPolicyLabel}.`,
       );
     }
     if (nextPolicy === "init" && fnDepth === 0) {
       throw new Error(
-        `[Levia Compiler] Cannot access "${name}.next" in component initialization. Move state writes into an event, async, or effect callback.`,
+        `[Levia Compiler] Cannot call "${setterName}()" in component initialization. Move state writes into an event, async, or effect callback.`,
       );
     }
   }
 
-  function hasNextReadPermission(
-    name: string,
-    blockScopes: ReadonlyArray<ReadonlySet<string>>,
-    fnBarrierStack: ReadonlyArray<number>,
-  ): boolean {
-    const barrier = fnBarrierStack[fnBarrierStack.length - 1] ?? 0;
-    for (let i = blockScopes.length - 1; i >= barrier; i--) {
-      if (blockScopes[i].has(name)) return true;
-    }
-    return false;
+  function throwSetterAsValue(setterName: string): never {
+    throw new Error(
+      `[Levia Compiler] State setter "${setterName}" can only be called directly (e.g. ${setterName}(value) or ${setterName}((staged) => ...)), not passed or stored as a value.`,
+    );
   }
 
   function walkSubtree(
@@ -286,8 +267,6 @@ export function rewriteScopeAware(
     startScope: Scope,
     startFnDepth: number,
     startExtraShadows: ReadonlyArray<ReadonlySet<string>>,
-    blockScopes: Set<string>[],
-    fnBarrierStack: number[],
     patches: Patch[],
   ): void {
     let currentScope = startScope;
@@ -295,8 +274,7 @@ export function rewriteScopeAware(
     const scopeStack: Scope[] = [];
     const extraShadows: ReadonlySet<string>[] = [...startExtraShadows];
     const pushedExtraCount: number[] = [];
-    const pushedBlockFlags: boolean[] = [];
-    const pushedBarrierFlags: boolean[] = [];
+    const pushedFnFlags: boolean[] = [];
 
     walk(subRoot, {
       enter(node: any, parent: any) {
@@ -315,8 +293,6 @@ export function rewriteScopeAware(
             currentScope,
             fnDepth,
             extraShadows,
-            blockScopes,
-            fnBarrierStack,
             patches,
           );
           const switchNames = collectSwitchLexicalNames(node);
@@ -326,34 +302,20 @@ export function rewriteScopeAware(
               : extraShadows;
           const switchScope = scopeMap.get(node) ?? currentScope;
           for (const c of node.cases ?? []) {
-            blockScopes.push(new Set());
-            walkSubtree(
-              c,
-              switchScope,
-              fnDepth,
-              nextExtra,
-              blockScopes,
-              fnBarrierStack,
-              patches,
-            );
-            blockScopes.pop();
+            walkSubtree(c, switchScope, fnDepth, nextExtra, patches);
           }
           this.skip();
           return;
         }
 
-        // 3. 拦截 props 写入（props.x = ... / props.x.next = ...）
+        // 3. 拦截 props 写入（props.x = ...）
         if (
           options.propsName &&
           (node.type === "AssignmentExpression" ||
             node.type === "UpdateExpression")
         ) {
           const target = node.left ?? node.argument;
-          const member =
-            target?.property?.name === "next" || target?.property?.name === "$"
-              ? target.object
-              : target;
-          const owner = member?.object;
+          const owner = target?.object;
           if (
             owner?.type === "Identifier" &&
             owner.name === options.propsName &&
@@ -363,126 +325,105 @@ export function rewriteScopeAware(
           }
         }
 
-        // 4. x.update(fn) 增量更新（不授予 .next 读取权限）
-        if (
-          node.type === "CallExpression" &&
-          isReactiveMember(node.callee, "update", currentScope, extraShadows)
-        ) {
-          const name: string = node.callee.object.name;
-          assertCanAccessNext(name, fnDepth);
-          if ((node.arguments ?? []).length !== 1) {
-            throw new Error(
-              `[Levia Compiler] "${name}.update(fn)" requires exactly 1 callback argument.`,
-            );
-          }
-          const arg = node.arguments[0];
-          const ctx: WriteContext =
-            fnDepth > 0 ? "external" : initialWriteContext;
-          const argPatches: Patch[] = [];
-          walkSubtree(
-            arg,
-            currentScope,
-            fnDepth,
-            extraShadows,
-            blockScopes,
-            fnBarrierStack,
-            argPatches,
-          );
-          const argCode = applyPatches(source, arg.start, arg.end, argPatches);
-          recordWrite(name, ctx);
-          if (!options.emitUpdateFn) {
-            throw new Error(
-              `[Levia Compiler] "${name}.update(fn)" is not supported in this context.`,
-            );
-          }
-          patches.push({
-            start: node.start,
-            end: node.end,
-            replacement: options.emitUpdateFn(name, argCode, ctx),
-          });
-          this.skip();
-          return;
-        }
+        // 4. 直接调用状态 setter：setX(value) / setX((staged) => ...) 或 props.onSet(...) / ctx.setX(...)
+        if (node.type === "CallExpression") {
+          let setterLabel: string | null = null;
+          let setterKey: string | null = null;
 
-        // 5. 赋值表达式：处理 .next 写入，拦截非法直接赋值与非独立语句赋值
-        if (node.type === "AssignmentExpression") {
-          if (isReactiveMember(node.left, "$", currentScope, extraShadows)) {
-            const name: string = node.left.object.name;
-            throw new Error(
-              `[Levia Compiler] Legacy "${name}.$" syntax is removed. Use "${name}.next = ..." instead.`,
+          if (
+            node.callee?.type === "Identifier" &&
+            isSetter(node.callee.name, currentScope, extraShadows)
+          ) {
+            const name: string = node.callee.name;
+            setterLabel = name;
+            setterKey = options.setterVars!.get(name)!;
+          } else if (
+            options.resolveMemberSetter &&
+            node.callee?.type === "MemberExpression" &&
+            !node.callee.computed &&
+            node.callee.object?.type === "Identifier" &&
+            node.callee.property?.type === "Identifier" &&
+            isOuterName(node.callee.object.name, currentScope, extraShadows)
+          ) {
+            const resolved = options.resolveMemberSetter(
+              node.callee.object.name,
+              node.callee.property.name,
             );
+            if (resolved) {
+              setterLabel = `${node.callee.object.name}.${node.callee.property.name}`;
+              setterKey = resolved;
+            }
           }
 
-          if (isReactiveMember(node.left, "next", currentScope, extraShadows)) {
-            const name: string = node.left.object.name;
-            assertCanAccessNext(name, fnDepth);
+          if (setterLabel && setterKey) {
+            assertCanWrite(setterLabel, fnDepth);
 
-            // 必须是独立语句（ExpressionStatement）
-            if (parent?.type !== "ExpressionStatement") {
+            const args: any[] = node.arguments ?? [];
+            if (args.length !== 1) {
               throw new Error(
-                `[Levia Compiler] Assignment to "${name}.next" must be a standalone statement.`,
+                `[Levia Compiler] "${setterLabel}()" requires exactly 1 argument.`,
               );
             }
-
-            // 复合赋值（+= 等）需要先读取暂存值，必须已声明读取权限
-            if (
-              node.operator !== "=" &&
-              !hasNextReadPermission(name, blockScopes, fnBarrierStack)
-            ) {
+            const arg = args[0];
+            if (arg.type === "SpreadElement") {
               throw new Error(
-                `[Levia Compiler] Cannot use "${name}.next ${node.operator} ..." before assigning to "${name}.next" in the current lexical block.`,
+                `[Levia Compiler] "${setterLabel}()" does not support spread arguments.`,
               );
             }
 
             const ctx: WriteContext =
               fnDepth > 0 ? "external" : initialWriteContext;
-            const rhsPatches: Patch[] = [];
-            // 先遍历右侧，保证首次赋值右侧不能读取尚未声明的 x.next
-            walkSubtree(
-              node.right,
-              currentScope,
-              fnDepth,
-              extraShadows,
-              blockScopes,
-              fnBarrierStack,
-              rhsPatches,
-            );
-            const rhsCode = applyPatches(
-              source,
-              node.right.start,
-              node.right.end,
-              rhsPatches,
-            );
+            const argPatches: Patch[] = [];
+            walkSubtree(arg, currentScope, fnDepth, extraShadows, argPatches);
+            const argCode = applyPatches(source, arg.start, arg.end, argPatches);
 
-            // 首次显式赋值完成后，向当前词法块授予读取权限
-            if (node.operator === "=") {
-              blockScopes[blockScopes.length - 1].add(name);
+            recordWrite(setterKey, ctx);
+            const unwrappedArg = unwrapParens(arg);
+            const isUpdaterFn =
+              unwrappedArg?.type === "ArrowFunctionExpression" ||
+              unwrappedArg?.type === "FunctionExpression";
+
+            if (isUpdaterFn) {
+              if (!options.emitUpdateFn) {
+                throw new Error(
+                  `[Levia Compiler] Functional updater "${setterLabel}((staged) => ...)" is not supported in this context.`,
+                );
+              }
+              patches.push({
+                start: node.start,
+                end: node.end,
+                replacement: options.emitUpdateFn(setterKey, argCode, ctx),
+              });
+            } else {
+              patches.push({
+                start: node.start,
+                end: node.end,
+                replacement: options.emitAssign(setterKey, "=", argCode, ctx),
+              });
             }
-
-            recordWrite(name, ctx);
-            patches.push({
-              start: node.start,
-              end: node.end,
-              replacement: options.emitAssign(name, node.operator, rhsCode, ctx),
-            });
             this.skip();
             return;
           }
+        }
 
-          if (
-            node.left?.type === "Identifier" &&
-            isReactive(node.left.name, currentScope, extraShadows)
-          ) {
-            if (options.mutableLocals?.has(node.left.name)) {
-              if (options.forbidMutableLocalsContext) {
+        // 5. 拦截非法直接赋值（包括响应式变量与 setter）
+        if (node.type === "AssignmentExpression") {
+          if (node.left?.type === "Identifier") {
+            if (isSetter(node.left.name, currentScope, extraShadows)) {
+              throwSetterAsValue(node.left.name);
+            }
+            if (isReactive(node.left.name, currentScope, extraShadows)) {
+              if (options.mutableLocals?.has(node.left.name)) {
+                if (options.forbidMutableLocalsContext) {
+                  throw new Error(
+                    `[Levia] ${options.forbidMutableLocalsContext} cannot capture or mutate outer mutable local "${node.left.name}". Store mutable state inside the resource handle returned by create() instead.`,
+                  );
+                }
+              } else {
                 throw new Error(
-                  `[Levia] ${options.forbidMutableLocalsContext} cannot capture or mutate outer mutable local "${node.left.name}". Store mutable state inside the resource handle returned by create() instead.`,
+                  `[Levia Compiler] Cannot assign directly to reactive variable "${node.left.name}". Use its setter function from useState() instead.`,
                 );
               }
-            } else {
-              throw new Error(
-                `[Levia Compiler] Cannot assign directly to reactive variable "${node.left.name}". Use "${node.left.name}.next = ..." instead.`,
-              );
             }
           }
 
@@ -493,54 +434,41 @@ export function rewriteScopeAware(
             const targets: any[] = [];
             collectPatternIdentifiers(node.left, targets);
             for (const id of targets) {
+              if (isSetter(id.name, currentScope, extraShadows)) {
+                throwSetterAsValue(id.name);
+              }
               if (isReactive(id.name, currentScope, extraShadows)) {
                 throw new Error(
-                  `[Levia Compiler] Cannot assign to reactive variable "${id.name}" via destructuring. Use "${id.name}.next = ..." instead.`,
+                  `[Levia Compiler] Cannot assign to reactive variable "${id.name}" via destructuring. Use its setter function from useState() instead.`,
                 );
               }
             }
           }
         }
 
-        // 6. 自增/自减表达式：禁止 x.next++ / ++x.next 与直接 x++
+        // 6. 自增/自减表达式：禁止对响应式变量或 setter 使用 ++ / --
         if (node.type === "UpdateExpression") {
-          if (
-            isReactiveMember(node.argument, "next", currentScope, extraShadows)
-          ) {
-            const name: string = node.argument.object.name;
-            throw new Error(
-              `[Levia Compiler] Update expression on "${name}.next" is forbidden. Use "${name}.next = ${name} + 1;" instead.`,
-            );
-          }
-
-          if (
-            isReactiveMember(node.argument, "$", currentScope, extraShadows)
-          ) {
-            const name: string = node.argument.object.name;
-            throw new Error(
-              `[Levia Compiler] Legacy "${name}.$" syntax is removed. Use "${name}.next = ..." instead.`,
-            );
-          }
-
-          if (
-            node.argument?.type === "Identifier" &&
-            isReactive(node.argument.name, currentScope, extraShadows)
-          ) {
-            if (options.mutableLocals?.has(node.argument.name)) {
-              if (options.forbidMutableLocalsContext) {
+          if (node.argument?.type === "Identifier") {
+            if (isSetter(node.argument.name, currentScope, extraShadows)) {
+              throwSetterAsValue(node.argument.name);
+            }
+            if (isReactive(node.argument.name, currentScope, extraShadows)) {
+              if (options.mutableLocals?.has(node.argument.name)) {
+                if (options.forbidMutableLocalsContext) {
+                  throw new Error(
+                    `[Levia] ${options.forbidMutableLocalsContext} cannot capture or mutate outer mutable local "${node.argument.name}". Store mutable state inside the resource handle returned by create() instead.`,
+                  );
+                }
+              } else {
                 throw new Error(
-                  `[Levia] ${options.forbidMutableLocalsContext} cannot capture or mutate outer mutable local "${node.argument.name}". Store mutable state inside the resource handle returned by create() instead.`,
+                  `[Levia Compiler] Cannot update reactive variable "${node.argument.name}" directly. Use its setter function from useState() instead.`,
                 );
               }
-            } else {
-              throw new Error(
-                `[Levia Compiler] Cannot update reactive variable "${node.argument.name}" directly. Use "${node.argument.name}.next = ..." instead.`,
-              );
             }
           }
         }
 
-        // 7. 拦截 for (x of list) / for (x in obj) 直接给外层响应式变量赋值
+        // 7. 拦截 for (x of list) / for (x in obj) 直接给外层响应式变量或 setter 赋值
         if (
           (node.type === "ForOfStatement" || node.type === "ForInStatement") &&
           node.left?.type !== "VariableDeclaration"
@@ -548,6 +476,9 @@ export function rewriteScopeAware(
           const targets: any[] = [];
           collectPatternIdentifiers(node.left, targets);
           for (const id of targets) {
+            if (isSetter(id.name, currentScope, extraShadows)) {
+              throwSetterAsValue(id.name);
+            }
             if (isReactive(id.name, currentScope, extraShadows)) {
               throw new Error(
                 `[Levia Compiler] Cannot use reactive variable "${id.name}" as a loop assignment target. Declare a local loop variable instead.`,
@@ -556,7 +487,7 @@ export function rewriteScopeAware(
           }
         }
 
-        // 8. 对象字面量简写 { x } -> { x: col_x[row] }
+        // 8. 对象字面量简写 { x } -> { x: col_x[row] }；{ setX } -> { setX: cachedSetter }
         if (
           node.type === "Property" &&
           parent?.type === "ObjectExpression" &&
@@ -565,6 +496,19 @@ export function rewriteScopeAware(
           node.value?.type === "Identifier"
         ) {
           const name: string = node.value.name;
+          if (isSetter(name, currentScope, extraShadows)) {
+            if (!options.emitSetterValue) {
+              throwSetterAsValue(name);
+            }
+            const setterKey = options.setterVars!.get(name)!;
+            patches.push({
+              start: node.start,
+              end: node.end,
+              replacement: `${name}: ${options.emitSetterValue(setterKey, fnDepth > 0)}`,
+            });
+            this.skip();
+            return;
+          }
           if (isReactive(name, currentScope, extraShadows)) {
             reads.add(name);
             patches.push({
@@ -577,36 +521,7 @@ export function rewriteScopeAware(
           }
         }
 
-        // 9. 拦截废弃的 x.$ 读取
-        if (isReactiveMember(node, "$", currentScope, extraShadows)) {
-          const name: string = node.object.name;
-          throw new Error(
-            `[Levia Compiler] Legacy "${name}.$" syntax is removed. Read "${name}" directly or write "${name}.next = ...".`,
-          );
-        }
-
-        // 10. 纯读取位置的 x.next（必须已在当前词法块声明权限）
-        if (isReactiveMember(node, "next", currentScope, extraShadows)) {
-          const name: string = node.object.name;
-          assertCanAccessNext(name, fnDepth);
-          if (!hasNextReadPermission(name, blockScopes, fnBarrierStack)) {
-            throw new Error(
-              `[Levia Compiler] Cannot read "${name}.next" before assigning to it in the current lexical block.`,
-            );
-          }
-          const emitReadNext =
-            options.emitReadNext ??
-            ((n: string, nested: boolean) => options.emitRead(n, nested));
-          patches.push({
-            start: node.start,
-            end: node.end,
-            replacement: emitReadNext(name, fnDepth > 0),
-          });
-          this.skip();
-          return;
-        }
-
-        // 11. 自定义字段访问改写（如 props.foo / item.x）
+        // 9. 自定义字段访问改写（如 props.foo / item.x）
         if (
           options.emitField &&
           node.type === "MemberExpression" &&
@@ -627,32 +542,46 @@ export function rewriteScopeAware(
           }
         }
 
-        // 12. 普通标识符值引用
+        // 10. 普通标识符引用：逃逸 setter 改写为缓存列引用，改写响应式变量读取
         if (
           node.type === "Identifier" &&
           !(parent?.type === "VariableDeclarator" && parent.id === node) &&
-          isReference(node, parent) &&
-          isReactive(node.name, currentScope, extraShadows)
+          isReference(node, parent)
         ) {
-          if (
-            options.forbidMutableLocalsContext &&
-            options.mutableLocals?.has(node.name)
-          ) {
-            throw new Error(
-              `[Levia] ${options.forbidMutableLocalsContext} cannot capture or mutate outer mutable local "${node.name}". Store mutable state inside the resource handle returned by create() instead.`,
-            );
+          if (isSetter(node.name, currentScope, extraShadows)) {
+            if (!options.emitSetterValue) {
+              throwSetterAsValue(node.name);
+            }
+            const setterKey = options.setterVars!.get(node.name)!;
+            patches.push({
+              start: node.start,
+              end: node.end,
+              replacement: options.emitSetterValue(setterKey, fnDepth > 0),
+            });
+            this.skip();
+            return;
           }
-          reads.add(node.name);
-          patches.push({
-            start: node.start,
-            end: node.end,
-            replacement: options.emitRead(node.name, fnDepth > 0),
-          });
-          this.skip();
-          return;
+          if (isReactive(node.name, currentScope, extraShadows)) {
+            if (
+              options.forbidMutableLocalsContext &&
+              options.mutableLocals?.has(node.name)
+            ) {
+              throw new Error(
+                `[Levia] ${options.forbidMutableLocalsContext} cannot capture or mutate outer mutable local "${node.name}". Store mutable state inside the resource handle returned by create() instead.`,
+              );
+            }
+            reads.add(node.name);
+            patches.push({
+              start: node.start,
+              end: node.end,
+              replacement: options.emitRead(node.name, fnDepth > 0),
+            });
+            this.skip();
+            return;
+          }
         }
 
-        // === 以下为非 skip 节点：维护作用域、块级权限与闭包深度栈 ===
+        // === 以下为非 skip 节点：维护作用域与闭包深度栈 ===
         if (scopeMap.has(node)) {
           scopeStack.push(currentScope);
           currentScope = scopeMap.get(node)!;
@@ -668,32 +597,17 @@ export function rewriteScopeAware(
         const isNestedFn = node !== ast && FUNCTION_NODES.has(node.type);
         if (isNestedFn) {
           fnDepth++;
-          blockScopes.push(new Set());
-          fnBarrierStack.push(blockScopes.length - 1);
-          pushedBlockFlags.push(true);
-          pushedBarrierFlags.push(true);
-        } else if (
-          node.type === "BlockStatement" ||
-          isIsolatedBranchBody(node, parent)
-        ) {
-          blockScopes.push(new Set());
-          pushedBlockFlags.push(true);
-          pushedBarrierFlags.push(false);
+          pushedFnFlags.push(true);
         } else {
-          pushedBlockFlags.push(false);
-          pushedBarrierFlags.push(false);
+          pushedFnFlags.push(false);
         }
       },
 
       leave(node: any) {
         if (!node || typeof node.type !== "string") return;
 
-        if (pushedBarrierFlags.pop()) {
-          fnBarrierStack.pop();
+        if (pushedFnFlags.pop()) {
           fnDepth--;
-        }
-        if (pushedBlockFlags.pop()) {
-          blockScopes.pop();
         }
 
         const extraAdded = pushedExtraCount.pop() ?? 0;
@@ -709,17 +623,7 @@ export function rewriteScopeAware(
   }
 
   const rootPatches: Patch[] = [];
-  const rootBlocks: Set<string>[] = [new Set()];
-  const rootBarriers: number[] = [0];
-  walkSubtree(
-    ast,
-    analyzed.scope,
-    0,
-    [],
-    rootBlocks,
-    rootBarriers,
-    rootPatches,
-  );
+  walkSubtree(ast, analyzed.scope, 0, [], rootPatches);
 
   return {
     code: applyPatches(source, ast.start, ast.end, rootPatches),

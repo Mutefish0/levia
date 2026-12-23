@@ -11,15 +11,15 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const logAB: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia-js";
+        import { useState, useEffect, type i32 } from "levia-js";
 
         export function MultiDep(props: {
           onA: (v: number) => void;
           onB: (v: number) => void;
           onAB: (s: string) => void;
         }) {
-          const a = useSource<i32>(1);
-          const b = useSource<i32>(10);
+          const [a, setA] = useState<i32>(1);
+          const [b, setB] = useState<i32>(10);
 
           useEffect(() => {
             props.onA(a);
@@ -35,8 +35,8 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
 
           return (
             <host
-              onSetA={(v: number) => { a.next = v; }}
-              onSetB={(v: number) => { b.next = v; }}
+              onSetA={(v: number) => { setA(v); }}
+              onSetB={(v: number) => { setB(v); }}
             />
           );
         }
@@ -86,7 +86,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const localRuns: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+        import { useState, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type RowInit = { tag: i32 };
 
@@ -98,12 +98,12 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onModeRun: (s: string) => void;
           onLocalRun: (s: string) => void;
         }) {
-          const local = useSource<i32>(0);
+          const [local, setLocal] = useState<i32>(0);
 
           useEffect(() => {
             props.onTickRun(props.tag + ":" + props.tick + ":" + local);
             if (props.tick > 0) {
-              local.next = local + props.tag;
+              setLocal(local + props.tag);
             }
           }, [props.tick]);
 
@@ -123,15 +123,15 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onModeRun: (s: string) => void;
           onLocalRun: (s: string) => void;
         }) {
-          const tick = useSource<i32>(0);
-          const mode = useSource<i32>(1);
+          const [tick, setTick] = useState<i32>(0);
+          const [mode, setMode] = useState<i32>(1);
           const rows = useList<RowInit>([{ tag: 1 }, { tag: 2 }]);
 
           return (
             <>
               <host
-                onStep={() => { tick.next = tick + 1; }}
-                onFlipMode={() => { mode.next = mode + 1; }}
+                onStep={() => { setTick(tick + 1); }}
+                onFlipMode={() => { setMode(mode + 1); }}
               />
               <List of={rows}>
                 {(r) => (
@@ -206,7 +206,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const rowHosts: any[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type i32 } from "levia-js";
+        import { useState, useEffect, useList, List, type i32 } from "levia-js";
 
         type CellInit = { idx: i32 };
 
@@ -215,7 +215,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onRun: (s: string) => void;
           onHost: (h: any) => void;
         }) {
-          const val = useSource<i32>(10);
+          const [val, setVal] = useState<i32>(10);
 
           useEffect(() => {
             props.onRun(props.idx + "=" + val);
@@ -224,10 +224,10 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           return (
             <host
               idx={props.idx}
-              onWrite={(n: number) => { val.next = n; }}
+              onWrite={(n: number) => { setVal(n); }}
               onRoundTrip={() => {
-                val.next = 999;
-                val.next = val;
+                setVal(999);
+                setVal(val);
               }}
             />
           );
@@ -296,7 +296,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const childRuns: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type ItemInit = { name: i32 };
 
@@ -308,16 +308,16 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
         }
 
         export function App(props: { log: (s: string) => void }) {
-          const raw = useSource<i32>(1);
-          const unrelated = useSource<i32>(0);
+          const [raw, setRaw] = useState<i32>(1);
+          const [unrelated, setUnrelated] = useState<i32>(0);
           const bucket = useMemo<i32>(() => (raw / 10) | 0);
           const items = useList<ItemInit>([{ name: 1 }, { name: 2 }]);
 
           return (
             <>
               <host
-                onSetRaw={(n: number) => { raw.next = n; }}
-                onBumpUnrelated={() => { unrelated.next = unrelated + 1; }}
+                onSetRaw={(n: number) => { setRaw(n); }}
+                onBumpUnrelated={() => { setUnrelated(unrelated + 1); }}
               />
               <List of={items}>
                 {(it) => <Child name={it.name} bucket={bucket} log={props.log} />}
@@ -357,7 +357,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const leafHosts: Record<string, any> = {};
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type GroupInit = { gid: i32 };
         type LeafInit = { lid: i32 };
@@ -369,7 +369,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           globalTick: Reactive<i32>;
           log: (s: string) => void;
         }) {
-          const own = useSource<i32>(0);
+          const [own, setOwn] = useState<i32>(0);
 
           useEffect(() => {
             props.log("L" + props.gid + props.lid + ":s=" + props.scaled + ":g=" + props.globalTick + ":o=" + own);
@@ -379,13 +379,13 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
             <host
               kind="leaf"
               keyTag={props.gid + "-" + props.lid}
-              onBumpOwn={() => { own.next = own + 1; }}
+              onBumpOwn={() => { setOwn(own + 1); }}
             />
           );
         }
 
         function Group(props: { gid: i32; globalTick: Reactive<i32>; log: (s: string) => void }) {
-          const factor = useSource<i32>(1);
+          const [factor, setFactor] = useState<i32>(1);
           const scaled = useMemo<i32>(() => factor * 10);
           const leaves = useList<LeafInit>([{ lid: 1 }, { lid: 2 }]);
 
@@ -394,7 +394,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
               <host
                 kind="group"
                 gid={props.gid}
-                onIncFactor={() => { factor.next = factor + 1; }}
+                onIncFactor={() => { setFactor(factor + 1); }}
               />
               <List of={leaves}>
                 {(lf) => (
@@ -412,12 +412,12 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
         }
 
         export function App(props: { log: (s: string) => void }) {
-          const globalTick = useSource<i32>(0);
+          const [globalTick, setGlobalTick] = useState<i32>(0);
           const groups = useList<GroupInit>([{ gid: 1 }, { gid: 2 }]);
 
           return (
             <>
-              <host kind="app" onTick={() => { globalTick.next = globalTick + 1; }} />
+              <host kind="app" onTick={() => { setGlobalTick(globalTick + 1); }} />
               <List of={groups}>
                 {(g) => <Group gid={g.gid} globalTick={globalTick} log={props.log} />}
               </List>
@@ -485,7 +485,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const itemIds: Record<number, number> = {};
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, useResource, List, type Reactive, type i32 } from "levia-js";
+        import { useState, useEffect, useList, useResource, List, type Reactive, type i32 } from "levia-js";
 
         type ItemInit = { code: i32 };
 
@@ -496,7 +496,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onEff: (s: string) => void;
           onClean: (code: number) => void;
         }) {
-          const local = useSource<i32>(props.code * 10);
+          const [local, setLocal] = useState<i32>(props.code * 10);
 
           useResource(
             () => {
@@ -519,13 +519,13 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onEff: (s: string) => void;
           onClean: (code: number) => void;
         }) {
-          const tick = useSource<i32>(0);
+          const [tick, setTick] = useState<i32>(0);
           const items = useList<ItemInit>([{ code: 1 }, { code: 2 }, { code: 3 }]);
 
           return (
             <>
               <host
-                onTick={() => { tick.next = tick + 1; }}
+                onTick={() => { setTick(tick + 1); }}
                 onAdd={(code: number) => { items.add({ code }); }}
                 onRemove={(id: number) => { items.remove(id); }}
                 onClear={() => { items.clear(); }}
@@ -638,7 +638,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const events: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useResource, If, type Reactive, type bool, type i32 } from "levia-js";
+        import { useState, useEffect, useResource, If, type Reactive, type bool, type i32 } from "levia-js";
 
         function Inner(props: { count: Reactive<i32>; log: (s: string) => void }) {
           useEffect(() => {
@@ -654,14 +654,14 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
         }
 
         export function App(props: { log: (s: string) => void }) {
-          const show = useSource<bool>(false);
-          const count = useSource<i32>(0);
+          const [show, setShow] = useState<bool>(false);
+          const [count, setCount] = useState<i32>(0);
 
           return (
             <>
               <host
-                onToggle={() => { show.next = !show; }}
-                onInc={() => { count.next = count + 1; }}
+                onToggle={() => { setShow(!show); }}
+                onInc={() => { setCount(count + 1); }}
               />
               <If when={show}>
                 <Inner count={count} log={props.log} />
@@ -714,14 +714,14 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const f64Log: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type f32, type f64 } from "levia-js";
+        import { useState, useEffect, type f32, type f64 } from "levia-js";
 
         export function Floats(props: {
           onF32: (s: string) => void;
           onF64: (s: string) => void;
         }) {
-          const a = useSource<f32>(0);
-          const b = useSource<f64>(0);
+          const [a, setA] = useState<f32>(0);
+          const [b, setB] = useState<f64>(0);
 
           useEffect(() => {
             props.onF32(Number.isNaN(a) ? "NaN" : Object.is(a, -0) ? "-0" : String(a));
@@ -733,8 +733,8 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
 
           return (
             <host
-              onSetA={(v: number) => { a.next = v; }}
-              onSetB={(v: number) => { b.next = v; }}
+              onSetA={(v: number) => { setA(v); }}
+              onSetB={(v: number) => { setB(v); }}
             />
           );
         }
@@ -794,7 +794,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const logBool: boolean[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i8, type u8, type i32, type u32, type i64, type u64, type bool } from "levia-js";
+        import { useState, useEffect, type i8, type u8, type i32, type u32, type i64, type u64, type bool } from "levia-js";
 
         export function Primitives(props: {
           onI8: (v: number) => void;
@@ -805,13 +805,13 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onU64: (v: bigint) => void;
           onBool: (v: boolean) => void;
         }) {
-          const vI8 = useSource<i8>(0);
-          const vU8 = useSource<u8>(0);
-          const vI32 = useSource<i32>(0);
-          const vU32 = useSource<u32>(0);
-          const vI64 = useSource<i64>(0n);
-          const vU64 = useSource<u64>(0n);
-          const flag = useSource<bool>(false);
+          const [vI8, setVI8] = useState<i8>(0);
+          const [vU8, setVU8] = useState<u8>(0);
+          const [vI32, setVI32] = useState<i32>(0);
+          const [vU32, setVU32] = useState<u32>(0);
+          const [vI64, setVI64] = useState<i64>(0n);
+          const [vU64, setVU64] = useState<u64>(0n);
+          const [flag, setFlag] = useState<bool>(false);
 
           useEffect(() => { props.onI8(vI8); }, [vI8]);
           useEffect(() => { props.onU8(vU8); }, [vU8]);
@@ -823,13 +823,13 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
 
           return (
             <host
-              onSetI8={(v: number) => { vI8.next = v; }}
-              onSetU8={(v: number) => { vU8.next = v; }}
-              onSetI32={(v: number) => { vI32.next = v; }}
-              onSetU32={(v: number) => { vU32.next = v; }}
-              onSetI64={(v: bigint) => { vI64.next = v; }}
-              onSetU64={(v: bigint) => { vU64.next = v; }}
-              onSetFlag={(v: boolean) => { flag.next = v; }}
+              onSetI8={(v: number) => { setVI8(v); }}
+              onSetU8={(v: number) => { setVU8(v); }}
+              onSetI32={(v: number) => { setVI32(v); }}
+              onSetU32={(v: number) => { setVU32(v); }}
+              onSetI64={(v: bigint) => { setVI64(v); }}
+              onSetU64={(v: bigint) => { setVU64(v); }}
+              onSetFlag={(v: boolean) => { setFlag(v); }}
             />
           );
         }
@@ -913,7 +913,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const COUNT = 35;
       const decls = Array.from(
         { length: COUNT },
-        (_, i) => `const c${i} = useSource<i32>(${i});`,
+        (_, i) => `const [c${i}, setC${i}] = useState<i32>(${i});`,
       ).join("\n");
 
       const effects = [0, 30, 31, 32, 34]
@@ -923,11 +923,11 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
         .join("\n");
 
       const setters = [0, 30, 31, 32, 33, 34]
-        .map((i) => `onSet${i}={(v: number) => { c${i}.next = v; }}`)
+        .map((i) => `onSet${i}={(v: number) => { setC${i}(v); }}`)
         .join("\n");
 
       const source = `
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type RowInit = { k: i32 };
 
@@ -1011,28 +1011,28 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const trace: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia-js";
+        import { useState, useEffect, type i32 } from "levia-js";
 
         export function Cascade(props: { log: (s: string) => void }) {
-          const a = useSource<i32>(0);
-          const b = useSource<i32>(0);
-          const c = useSource<i32>(0);
+          const [a, setA] = useState<i32>(0);
+          const [b, setB] = useState<i32>(0);
+          const [c, setC] = useState<i32>(0);
 
           useEffect(() => {
             props.log("A:" + a);
-            if (a > 0) b.next = a * 10;
+            if (a > 0) setB(a * 10);
           }, [a]);
 
           useEffect(() => {
             props.log("B:" + b);
-            if (b > 0) c.next = b + 1;
+            if (b > 0) setC(b + 1);
           }, [b]);
 
           useEffect(() => {
             props.log("C:" + c);
           }, [c]);
 
-          return <host onTrigger={(n: number) => { a.next = n; }} />;
+          return <host onTrigger={(n: number) => { setA(n); }} />;
         }
       `);
 
@@ -1059,28 +1059,28 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const trace: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia-js";
+        import { useState, useEffect, type i32 } from "levia-js";
 
         export function AutoCascade(props: { log: (s: string) => void }) {
-          const a = useSource<i32>(0);
-          const b = useSource<i32>(0);
-          const c = useSource<i32>(0);
+          const [a, setA] = useState<i32>(0);
+          const [b, setB] = useState<i32>(0);
+          const [c, setC] = useState<i32>(0);
 
           useEffect(() => {
             props.log("A:" + a);
-            if (a > 0) b.next = a * 2;
+            if (a > 0) setB(a * 2);
           }, [a]);
 
           useEffect(() => {
             props.log("B:" + b);
-            if (b > 0) c.next = b + 5;
+            if (b > 0) setC(b + 5);
           }, [b]);
 
           useEffect(() => {
             props.log("C:" + c);
           }, [c]);
 
-          return <host onGo={(n: number) => { a.next = n; }} />;
+          return <host onGo={(n: number) => { setA(n); }} />;
         }
       `);
 
@@ -1098,11 +1098,11 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: number[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia-js";
+        import { useState, useEffect, type i32 } from "levia-js";
 
         export function Updater(props: { log: (v: number) => void }) {
-          const count = useSource<i32>(1);
-          const untouched = useSource<i32>(100);
+          const [count, setCount] = useState<i32>(1);
+          const [untouched, setUntouched] = useState<i32>(100);
 
           useEffect(() => {
             props.log(count);
@@ -1115,11 +1115,11 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           return (
             <host
               onChainUpdate={() => {
-                count.update((v) => v + 2);
-                count.update((v) => v * 10);
+                setCount((v) => v + 2);
+                setCount((v) => v * 10);
               }}
               onNoopUpdate={() => {
-                count.update((v) => v);
+                setCount((v) => v);
               }}
             />
           );
@@ -1164,20 +1164,20 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
 
       try {
         const mod = loadSource(`
-          import { useSource, type i32 } from "levia-js";
+          import { useState, type i32 } from "levia-js";
 
           export function PropDiff() {
-            const a = useSource<i32>(1);
-            const b = useSource<i32>(2);
-            const internal = useSource<i32>(0);
+            const [a, setA] = useState<i32>(1);
+            const [b, setB] = useState<i32>(2);
+            const [internal, setInternal] = useState<i32>(0);
 
             return (
               <host
                 a={a}
                 b={b}
-                onSetA={(v: number) => { a.next = v; }}
-                onSetB={(v: number) => { b.next = v; }}
-                onBumpInternal={() => { internal.next = internal + 1; }}
+                onSetA={(v: number) => { setA(v); }}
+                onSetB={(v: number) => { setB(v); }}
+                onBumpInternal={() => { setInternal(internal + 1); }}
               />
             );
           }
@@ -1220,7 +1220,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, useResource, If, List, type Reactive, type bool, type i32 } from "levia-js";
+        import { useState, useEffect, useList, useResource, If, List, type Reactive, type bool, type i32 } from "levia-js";
 
         type ItemInit = { tag: i32 };
 
@@ -1240,15 +1240,15 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
         }
 
         export function App(props: { log: (s: string) => void }) {
-          const open = useSource<bool>(false);
-          const tick = useSource<i32>(0);
+          const [open, setOpen] = useState<bool>(false);
+          const [tick, setTick] = useState<i32>(0);
           const list = useList<ItemInit>([{ tag: 1 }, { tag: 2 }]);
 
           return (
             <>
               <host
-                onToggle={() => { open.next = !open; }}
-                onTick={() => { tick.next = tick + 1; }}
+                onToggle={() => { setOpen(!open); }}
+                onTick={() => { setTick(tick + 1); }}
               />
               <If when={open}>
                 <List of={list}>
@@ -1302,14 +1302,14 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log2: number[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useResource, type i32 } from "levia-js";
+        import { useState, useEffect, useResource, type i32 } from "levia-js";
 
         export function Counter(props: {
           init: i32;
           onLog: (v: number) => void;
           onClean: () => void;
         }) {
-          const n = useSource<i32>(props.init);
+          const [n, setN] = useState<i32>(props.init);
 
           useEffect(() => {
             props.onLog(n);
@@ -1322,7 +1322,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
             },
           );
 
-          return <host n={n} onInc={() => { n.next = n + 1; }} />;
+          return <host n={n} onInc={() => { setN(n + 1); }} />;
         }
       `);
 
@@ -1372,7 +1372,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const cleaned: number[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, useResource, List, type i32 } from "levia-js";
+        import { useState, useEffect, useList, useResource, List, type i32 } from "levia-js";
 
         type RowInit = { val: i32 };
 
@@ -1392,7 +1392,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onMount: (v: number) => void;
           onClean: (v: number) => void;
         }) {
-          const cmd = useSource<i32>(0);
+          const [cmd, setCmd] = useState<i32>(0);
           const rows = useList<RowInit>();
 
           useEffect(() => {
@@ -1405,7 +1405,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
 
           return (
             <>
-              <host onCmd={(n: number) => { cmd.next = n; }} />
+              <host onCmd={(n: number) => { setCmd(n); }} />
               <List of={rows}>
                 {(r) => <Row val={r.val} onMount={props.onMount} onClean={props.onClean} />}
               </List>
@@ -1451,7 +1451,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const childHosts: Record<number, any> = {};
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type NodeInit = { nid: i32 };
 
@@ -1462,7 +1462,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onMemo: (s: string) => void;
           onBaseOnly: (s: string) => void;
         }) {
-          const offset = useSource<i32>(0);
+          const [offset, setOffset] = useState<i32>(0);
           const clamped = useMemo<i32>(() => (props.base + offset > 10 ? 10 : props.base + offset));
 
           useEffect(() => {
@@ -1477,7 +1477,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
             <host
               kind="node"
               nid={props.nid}
-              onAddOffset={(d: number) => { offset.next = offset + d; }}
+              onAddOffset={(d: number) => { setOffset(offset + d); }}
               onBumpParent={() => props.onBumpBase()}
             />
           );
@@ -1488,7 +1488,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onMemo: (s: string) => void;
           onBaseOnly: (s: string) => void;
         }) {
-          const base = useSource<i32>(5);
+          const [base, setBase] = useState<i32>(5);
           const nodes = useList<NodeInit>([{ nid: 1 }, { nid: 2 }]);
 
           useEffect(() => {
@@ -1503,7 +1503,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
                   <Node
                     nid={n.nid}
                     base={base}
-                    onBumpBase={() => { base.next = base + 3; }}
+                    onBumpBase={() => { setBase(base + 3); }}
                     onMemo={props.onMemo}
                     onBaseOnly={props.onBaseOnly}
                   />
@@ -1573,19 +1573,19 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const siblingSeen: number[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia-js";
+        import { useState, useEffect, type i32 } from "levia-js";
 
         export function Countdown(props: {
           onStep: (n: number) => void;
           onSib: (n: number) => void;
         }) {
-          const n = useSource<i32>(0);
-          const sib = useSource<i32>(100);
+          const [n, setN] = useState<i32>(0);
+          const [sib, setSib] = useState<i32>(100);
 
           useEffect(() => {
             props.onStep(n);
             if (n > 0 && n < 3) {
-              n.next = n + 1;
+              setN(n + 1);
             }
           }, [n]);
 
@@ -1595,8 +1595,8 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
 
           return (
             <host
-              onStart={() => { n.next = 1; }}
-              onBumpSib={() => { sib.next = sib + 1; }}
+              onStart={() => { setN(1); }}
+              onBumpSib={() => { setSib(sib + 1); }}
             />
           );
         }
@@ -1611,9 +1611,9 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
 
       // Start 1 -> 2 -> 3 across 3 explicit passes
       host.props.onStart();
-      runtime.flushPass(); // Pass 1: n=1, stages n.next=2
+      runtime.flushPass(); // Pass 1: n=1, stages setN(2)
       expect(seen).toEqual([0, 1]);
-      runtime.flushPass(); // Pass 2: n=2, stages n.next=3
+      runtime.flushPass(); // Pass 2: n=2, stages setN(3)
       expect(seen).toEqual([0, 1, 2]);
       runtime.flushPass(); // Pass 3: n=3, stops writing & converges
       expect(seen).toEqual([0, 1, 2, 3]);
@@ -1631,30 +1631,30 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, If, type Reactive, type bool, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, If, type Reactive, type bool, type i32 } from "levia-js";
 
         function BranchChild(props: { base: Reactive<i32>; log: (s: string) => void }) {
-          const own = useSource<i32>(10);
+          const [own, setOwn] = useState<i32>(10);
           const total = useMemo<i32>(() => props.base + own);
 
           useEffect(() => {
             props.log("child:" + total);
           }, [total]);
 
-          return <host total={total} onIncOwn={() => { own.next = own + 1; }} />;
+          return <host total={total} onIncOwn={() => { setOwn(own + 1); }} />;
         }
 
         export function App(props: { log: (s: string) => void }) {
-          const show = useSource<bool>(false);
-          const base = useSource<i32>(1);
-          const noise = useSource<i32>(0);
+          const [show, setShow] = useState<bool>(false);
+          const [base, setBase] = useState<i32>(1);
+          const [noise, setNoise] = useState<i32>(0);
 
           return (
             <>
               <host
-                onToggle={() => { show.next = !show; }}
-                onSetBase={(v: number) => { base.next = v; }}
-                onNoise={() => { noise.next = noise + 1; }}
+                onToggle={() => { setShow(!show); }}
+                onSetBase={(v: number) => { setBase(v); }}
+                onNoise={() => { setNoise(noise + 1); }}
               />
               <If when={show}>
                 <BranchChild base={base} log={props.log} />
@@ -1695,7 +1695,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useResource, If, type Reactive, type bool, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, useResource, If, type Reactive, type bool, type i32 } from "levia-js";
 
         function SnapshotBadge(props: {
           frozenVal: i32;
@@ -1719,16 +1719,16 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
         }
 
         export function App(props: { log: (s: string) => void }) {
-          const show = useSource<bool>(false);
-          const count = useSource<i32>(10);
-          const live = useSource<i32>(1);
+          const [show, setShow] = useState<bool>(false);
+          const [count, setCount] = useState<i32>(10);
+          const [live, setLive] = useState<i32>(1);
 
           return (
             <>
               <host
-                onToggle={() => { show.next = !show; }}
-                onSetCount={(v: number) => { count.next = v; }}
-                onSetLive={(v: number) => { live.next = v; }}
+                onToggle={() => { setShow(!show); }}
+                onSetCount={(v: number) => { setCount(v); }}
+                onSetLive={(v: number) => { setLive(v); }}
               />
               <If when={show}>
                 <SnapshotBadge frozenVal={count} liveVal={live} log={props.log} />
@@ -1806,12 +1806,12 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       expect(() =>
         compile(
           `
-          import { useSource, type Reactive, type f32, type i32 } from "levia-js";
+          import { useState, type Reactive, type f32, type i32 } from "levia-js";
           function Child(props: { v: Reactive<i32> }) {
             return <host v={props.v} />;
           }
           export function App() {
-            const x = useSource<f32>(1.5);
+            const [x, setX] = useState<f32>(1.5);
             return <Child v={x} />;
           }
           `,
@@ -1855,21 +1855,21 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
     it("does not allocate __item_*__prev columns for frozen <List> list fields", () => {
       const { code } = compile(
         `
-        import { useSource, useEffect, useList, List, type Reactive, type f32, type i32 } from "levia-js";
+        import { useState, useEffect, useList, List, type Reactive, type f32, type i32 } from "levia-js";
         type PInit = { x: f32; y: f32 };
         function Particle(props: { x: f32; y: f32; tick: Reactive<i32> }) {
-          const px = useSource<f32>(props.x);
+          const [px, setPx] = useState<f32>(props.x);
           useEffect(() => {
-            if (props.tick > 0) px.next = px + props.y;
+            if (props.tick > 0) setPx(px + props.y);
           }, [props.tick]);
           return <host x={px} />;
         }
         export function App() {
-          const tick = useSource<i32>(0);
+          const [tick, setTick] = useState<i32>(0);
           const list = useList<PInit>([{ x: 1, y: 2 }]);
           return (
             <>
-              <host onTick={() => { tick.next = tick + 1; }} />
+              <host onTick={() => { setTick(tick + 1); }} />
               <List of={list}>{(it) => <Particle x={it.x} y={it.y} tick={tick} />}</List>
             </>
           );
@@ -1889,7 +1889,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const otherLog: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type RowInit = { k: i32 };
 
@@ -1912,16 +1912,16 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
         }
 
         export function App(props: { onMemo: (s: string) => void; onOther: (s: string) => void }) {
-          const raw = useSource<i32>(1);
-          const other = useSource<i32>(0);
+          const [raw, setRaw] = useState<i32>(1);
+          const [other, setOther] = useState<i32>(0);
           const memoM = useMemo<i32>(() => raw * 2);
           const rows = useList<RowInit>([{ k: 1 }, { k: 2 }]);
 
           return (
             <>
               <host
-                onSetRaw={(v: number) => { raw.next = v; }}
-                onSetOther={(v: number) => { other.next = v; }}
+                onSetRaw={(v: number) => { setRaw(v); }}
+                onSetOther={(v: number) => { setOther(v); }}
               />
               <List of={rows}>
                 {(r) => (
@@ -1971,7 +1971,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const coldLog: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type RowInit = { init: i32 };
 
@@ -1995,14 +1995,14 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
         }
 
         export function App(props: { onHot: (s: string) => void; onCold: (s: string) => void }) {
-          const tick = useSource<i32>(1);
-          const cold = useSource<i32>(0);
+          const [tick, setTick] = useState<i32>(1);
+          const [cold, setCold] = useState<i32>(0);
           const rows = useList<RowInit>([{ init: 1 }, { init: 2 }]);
           return (
             <>
               <host
-                onTick={() => { tick.next = tick + 1; }}
-                onCold={() => { cold.next = cold + 1; }}
+                onTick={() => { setTick(tick + 1); }}
+                onCold={() => { setCold(cold + 1); }}
               />
               <List of={rows}>
                 {(r) => <Row init={r.init} tick={tick} cold={cold} onHot={props.onHot} onCold={props.onCold} />}
@@ -2048,11 +2048,11 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const order: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, type i32 } from "levia-js";
 
         export function OrderGuard(props: { log: (s: string) => void }) {
-          const tick = useSource<i32>(0);
-          const other = useSource<i32>(0);
+          const [tick, setTick] = useState<i32>(0);
+          const [other, setOther] = useState<i32>(0);
 
           const m1 = useMemo<i32>(() => tick + 10);
 
@@ -2075,11 +2075,11 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           return (
             <host
               onBoth={() => {
-                tick.next = tick + 1;
-                other.next = other + 1;
+                setTick(tick + 1);
+                setOther(other + 1);
               }}
               onTickOnly={() => {
-                tick.next = tick + 1;
+                setTick(tick + 1);
               }}
             />
           );
@@ -2107,7 +2107,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const rowSetters = new Map<number, (v: number) => void>();
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useList, List, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, useList, List, type i32 } from "levia-js";
 
         type RowInit = { idx: i32; init: i32 };
 
@@ -2117,7 +2117,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onSetter: (idx: number, fn: (v: number) => void) => void;
           onTrig: (s: string) => void;
         }) {
-          const raw = useSource<i32>(props.init);
+          const [raw, setRaw] = useState<i32>(props.init);
           const clamped = useMemo<i32>(() => (raw > 10 ? 10 : raw));
 
           useEffect(() => {
@@ -2125,7 +2125,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           }, [clamped]);
 
           props.onSetter(props.idx, (v: number) => {
-            raw.next = v;
+            setRaw(v);
           });
 
           return <host v={clamped} />;
@@ -2176,7 +2176,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const rowToggle = new Map<number, () => void>();
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useResource, useList, List, If, type Reactive, type i32, type bool } from "levia-js";
+        import { useState, useMemo, useEffect, useResource, useList, List, If, type Reactive, type i32, type bool } from "levia-js";
 
         type RowInit = { idx: i32; active: bool };
 
@@ -2201,9 +2201,9 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onLog: (s: string) => void;
           onToggle: (idx: number, fn: () => void) => void;
         }) {
-          const show = useSource<bool>(props.active);
+          const [show, setShow] = useState<bool>(props.active);
           props.onToggle(props.idx, () => {
-            show.next = !show;
+            setShow(!show);
           });
           return (
             <If when={show}>
@@ -2216,14 +2216,14 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onLog: (s: string) => void;
           onToggle: (idx: number, fn: () => void) => void;
         }) {
-          const tick = useSource<i32>(1);
+          const [tick, setTick] = useState<i32>(1);
           const rows = useList<RowInit>([
             { idx: 0, active: true },
             { idx: 1, active: false },
           ]);
           return (
             <>
-              <host onTick={() => { tick.next = tick + 1; }} />
+              <host onTick={() => { setTick(tick + 1); }} />
               <List of={rows}>
                 {(r) => (
                   <Row
@@ -2271,7 +2271,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useResource, useList, List, type Reactive, type i32 } from "levia-js";
+        import { useState, useEffect, useResource, useList, List, type Reactive, type i32 } from "levia-js";
 
         type RowInit = { tag: i32 };
 
@@ -2289,7 +2289,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
         }
 
         export function App(props: { onLog: (s: string) => void }) {
-          const tick = useSource<i32>(0);
+          const [tick, setTick] = useState<i32>(0);
           const rows = useList<RowInit>([{ tag: 1 }, { tag: 2 }]);
           let firstId = 0;
           for (const it of rows) {
@@ -2298,11 +2298,11 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           return (
             <>
               <host
-                onTick={() => { tick.next = tick + 1; }}
+                onTick={() => { setTick(tick + 1); }}
                 onMutateAndTick={() => {
                   rows.remove(firstId);
                   rows.add({ tag: 3 });
-                  tick.next = tick + 1;
+                  setTick(tick + 1);
                 }}
               />
               <List of={rows}>
@@ -2340,14 +2340,14 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia-js";
+        import { useState, useEffect, type i32 } from "levia-js";
 
         export function Counter(props: { label: string; onLog: (s: string) => void }) {
-          const n = useSource<i32>(0);
+          const [n, setN] = useState<i32>(0);
           useEffect(() => {
             props.onLog(props.label + ":" + n);
           }, [n]);
-          return <host val={n} onInc={() => { n.next = n + 1; }} />;
+          return <host val={n} onInc={() => { setN(n + 1); }} />;
         }
       `);
 
@@ -2374,7 +2374,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const seen: string[] = [];
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+        import { useState, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type RowInit = { tag: i32 };
 
@@ -2384,12 +2384,12 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           save: (fn: () => void) => void;
           onSeen: (s: string) => void;
         }) {
-          const local = useSource<i32>(0);
+          const [local, setLocal] = useState<i32>(0);
 
           useEffect(() => {
             if (props.tick > 0) {
               props.save(() => {
-                local.next = local + 10;
+                setLocal(local + 10);
               });
             }
           }, [props.tick]);
@@ -2402,14 +2402,14 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
         }
 
         export function App(props: { save: (fn: () => void) => void; onSeen: (s: string) => void }) {
-          const tick = useSource<i32>(0);
+          const [tick, setTick] = useState<i32>(0);
           const rows = useList<RowInit>([{ tag: 1 }]);
           let firstId = 0;
           for (const it of rows) firstId = it.id;
           return (
             <>
               <host
-                onTick={() => { tick.next = tick + 1; }}
+                onTick={() => { setTick(tick + 1); }}
                 onRemove={() => { rows.remove(firstId); }}
               />
               <List of={rows}>
@@ -2451,23 +2451,23 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
     it("commits and syncs prev accurately across multi-word wide tables (36 cols) using sparse column dispatch", () => {
       const log: string[] = [];
       const N = 36;
-      const decls = Array.from({ length: N }, (_, i) => `const c${i} = useSource<i32>(${i});`).join("\n");
+      const decls = Array.from({ length: N }, (_, i) => `const [c${i}, setC${i}] = useState<i32>(${i});`).join("\n");
       const effects = [0, 15, 29, 30, 35]
         .map((i) => `useEffect(() => { props.onLog("c${i}=" + c${i}); }, [c${i}]);`)
         .join("\n");
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia-js";
+        import { useState, useEffect, type i32 } from "levia-js";
         export function Wide36(props: { onLog: (s: string) => void }) {
           ${decls}
           ${effects}
           return (
             <host
-              onSet0={(v: number) => { c0.next = v; }}
-              onSet29={(v: number) => { c29.next = v; }}
-              onSet30={(v: number) => { c30.next = v; }}
-              onSet35={(v: number) => { c35.next = v; }}
-              onSetBothWords={() => { c0.next = c0 + 10; c35.next = c35 + 10; }}
+              onSet0={(v: number) => { setC0(v); }}
+              onSet29={(v: number) => { setC29(v); }}
+              onSet30={(v: number) => { setC30(v); }}
+              onSet35={(v: number) => { setC35(v); }}
+              onSetBothWords={() => { setC0(c0 + 10); setC35(c35 + 10); }}
             />
           );
         }
@@ -2504,14 +2504,14 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
     it("deduplicates multi-dep hooks and preserves exact source order in wide operators (>= 12 groups)", () => {
       const order: string[] = [];
       const N = 16;
-      const decls = Array.from({ length: N }, (_, i) => `const c${i} = useSource<i32>(0);`).join("\n");
+      const decls = Array.from({ length: N }, (_, i) => `const [c${i}, setC${i}] = useState<i32>(0);`).join("\n");
       const effects = Array.from(
         { length: N },
         (_, i) => `useEffect(() => { props.log("E" + ${i} + ":" + c${i}); }, [c${i}]);`,
       ).join("\n");
 
       const mod = loadSource(`
-        import { useSource, useEffect, type i32 } from "levia-js";
+        import { useState, useEffect, type i32 } from "levia-js";
         export function WideOrder(props: { log: (s: string) => void }) {
           ${decls}
           // Shared hook placed BEFORE E15 and AFTER nothing -> depends on both c15 and c0
@@ -2525,8 +2525,8 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           }, [c0, c15]);
           return (
             <host
-              onBoth={() => { c0.next = c0 + 1; c15.next = c15 + 2; }}
-              onReverseOnly15={() => { c15.next = c15 + 1; }}
+              onBoth={() => { setC0(c0 + 1); setC15(c15 + 2); }}
+              onReverseOnly15={() => { setC15(c15 + 1); }}
             />
           );
         }
@@ -2551,7 +2551,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
     it("cascades same-pass useMemo across multiple hook bitset words (hm0 -> hm0 and hm0 -> hm2) and skips unchanged memo", () => {
       const log: string[] = [];
       const N = 36;
-      const decls = Array.from({ length: N }, (_, i) => `const c${i} = useSource<i32>(${i});`).join("\n");
+      const decls = Array.from({ length: N }, (_, i) => `const [c${i}, setC${i}] = useState<i32>(${i});`).join("\n");
       // First 36 groups: memos (m0 clamped at 10 to test unchanged skip; m1..m35 normal)
       const memos = Array.from({ length: N }, (_, i) =>
         i === 0
@@ -2565,7 +2565,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       ).join("\n");
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, type i32 } from "levia-js";
         export function CascadeWide(props: { log: (s: string) => void }) {
           ${decls}
           ${memos}
@@ -2575,8 +2575,8 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           useEffect(() => { props.log("m0D=" + m0Doubled); }, [m0Doubled]);
           return (
             <host
-              onSet0={(v: number) => { c0.next = v; }}
-              onSet35={(v: number) => { c35.next = v; }}
+              onSet0={(v: number) => { setC0(v); }}
+              onSet35={(v: number) => { setC35(v); }}
             />
           );
         }
@@ -2612,14 +2612,14 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: string[] = [];
       const rowColdSetters = new Map<number, () => void>();
       const NCOLD = 14;
-      const coldSources = Array.from({ length: NCOLD }, (_, i) => `const k${i} = useSource<i32>(0);`).join("\n");
+      const coldSources = Array.from({ length: NCOLD }, (_, i) => `const [k${i}, setK${i}] = useState<i32>(0);`).join("\n");
       const coldEffects = Array.from(
         { length: NCOLD },
         (_, i) => `useEffect(() => { if (k${i} > 0) props.log("cold${i}:" + props.idx + ":" + k${i}); }, [k${i}]);`,
       ).join("\n");
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+        import { useState, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
         type RowInit = { idx: i32 };
         function WideRow(props: {
           idx: i32;
@@ -2632,15 +2632,15 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
             if (props.tick > 0) props.log("hot:" + props.idx + ":" + props.tick);
           }, [props.tick]);
           ${coldEffects}
-          props.onCap(props.idx, () => { k12.next = k12 + 1; });
+          props.onCap(props.idx, () => { setK12(k12 + 1); });
           return <host v={k12} />;
         }
         export function App(props: { log: (s: string) => void; onCap: (idx: number, fn: () => void) => void }) {
-          const tick = useSource<i32>(0);
+          const [tick, setTick] = useState<i32>(0);
           const rows = useList<RowInit>([{ idx: 0 }, { idx: 1 }]);
           return (
             <>
-              <host onTick={() => { tick.next = tick + 1; }} />
+              <host onTick={() => { setTick(tick + 1); }} />
               <List of={rows}>
                 {(r) => <WideRow idx={r.idx} tick={tick} log={props.log} onCap={props.onCap} />}
               </List>
@@ -2666,18 +2666,18 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
     });
 
     it("adaptively emits Math.clz32 Jump Tables only for wide tables/operators and keeps narrow tables flat", () => {
-      const wideCols = Array.from({ length: 16 }, (_, i) => `const c${i} = useSource<i32>(${i});`).join("\n");
+      const wideCols = Array.from({ length: 16 }, (_, i) => `const [c${i}, setC${i}] = useState<i32>(${i});`).join("\n");
       const wideEffs = Array.from(
         { length: 16 },
         (_, i) => `useEffect(() => { props.sink.v = c${i}; }, [c${i}]);`,
       ).join("\n");
       const wideCode = compile(
         `
-        import { useSource, useEffect, type i32 } from "levia-js";
+        import { useState, useEffect, type i32 } from "levia-js";
         export function Wide(props: { sink: { v: number } }) {
           ${wideCols}
           ${wideEffs}
-          return <host onBump={() => { c0.next = c0 + 1; }} />;
+          return <host onBump={() => { setC0(c0 + 1); }} />;
         }
         `,
         "Wide.tsx",
@@ -2685,13 +2685,13 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
 
       const narrowCode = compile(
         `
-        import { useSource, useEffect, type i32 } from "levia-js";
+        import { useState, useEffect, type i32 } from "levia-js";
         export function Narrow(props: { sink: { v: number } }) {
-          const a = useSource<i32>(0);
-          const b = useSource<i32>(0);
+          const [a, setA] = useState<i32>(0);
+          const [b, setB] = useState<i32>(0);
           useEffect(() => { props.sink.v = a; }, [a]);
           useEffect(() => { props.sink.v = b; }, [b]);
-          return <host onBump={() => { a.next = a + 1; }} />;
+          return <host onBump={() => { setA(a + 1); }} />;
         }
         `,
         "Narrow.tsx",
@@ -2710,7 +2710,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const setB = new Map<number, (v: number) => void>();
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type i32 } from "levia-js";
+        import { useState, useEffect, useList, List, type i32 } from "levia-js";
         type RowInit = { idx: i32 };
         function Row(props: {
           idx: i32;
@@ -2718,14 +2718,14 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onLogB: (s: string) => void;
           onCap: (idx: number, fa: (v: number) => void, fb: (v: number) => void) => void;
         }) {
-          const a = useSource<i32>(0);
-          const b = useSource<i32>(0);
+          const [a, setA] = useState<i32>(0);
+          const [b, setB] = useState<i32>(0);
           useEffect(() => { props.onLogA(props.idx + ":" + a); }, [a]);
           useEffect(() => { props.onLogB(props.idx + ":" + b); }, [b]);
           props.onCap(
             props.idx,
-            (v: number) => { a.next = v; },
-            (v: number) => { b.next = v; },
+            (v: number) => { setA(v); },
+            (v: number) => { setB(v); },
           );
           return <host a={a} b={b} />;
         }
@@ -2807,23 +2807,23 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
 
       try {
         const mod = loadSource(`
-          import { useSource, useMemo, useEffect, useList, List, type i32 } from "levia-js";
+          import { useState, useMemo, useEffect, useList, List, type i32 } from "levia-js";
           type RowInit = { idx: i32 };
           function Row(props: {
             idx: i32;
             onScore: (s: string) => void;
             onCap: (idx: number, fn: () => void) => void;
           }) {
-            const likes = useSource<i32>(0);
-            const score = useSource<i32>(0);
+            const [likes, setLikes] = useState<i32>(0);
+            const [score, setScore] = useState<i32>(0);
             const doubled = useMemo<i32>(() => likes * 2);
             useEffect(() => {
-              if (doubled > 0) score.next = doubled + 1;
+              if (doubled > 0) setScore(doubled + 1);
             }, [doubled]);
             useEffect(() => {
               if (score > 0) props.onScore(props.idx + ":" + score);
             }, [score]);
-            props.onCap(props.idx, () => { likes.next = likes + 1; });
+            props.onCap(props.idx, () => { setLikes(likes + 1); });
             return <host likes={likes} score={score} />;
           }
           export function App(props: {
@@ -2878,12 +2878,12 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const bump = new Map<number, () => void>();
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type i32 } from "levia-js";
+        import { useState, useEffect, useList, List, type i32 } from "levia-js";
         type RowInit = { idx: i32 };
         function Row(props: { idx: i32; onLog: (s: string) => void; onCap: (idx: number, fn: () => void) => void }) {
-          const v = useSource<i32>(0);
+          const [v, setV] = useState<i32>(0);
           useEffect(() => { if (v > 0) props.onLog(props.idx + "=" + v); }, [v]);
-          props.onCap(props.idx, () => { v.next = v + 1; });
+          props.onCap(props.idx, () => { setV(v + 1); });
           return <host v={v} />;
         }
         export function App(props: { onLog: (s: string) => void; onCap: (idx: number, fn: () => void) => void }) {
@@ -2925,7 +2925,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const bumpLocal = new Map<number, () => void>();
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+        import { useState, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
         type RowInit = { idx: i32 };
         function Row(props: {
           idx: i32;
@@ -2933,19 +2933,19 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onLog: (s: string) => void;
           onCap: (idx: number, fn: () => void) => void;
         }) {
-          const local = useSource<i32>(0);
+          const [local, setLocal] = useState<i32>(0);
           useEffect(() => {
             props.onLog(props.idx + ":" + props.tick + ":" + local);
           }, [props.tick, local]);
-          props.onCap(props.idx, () => { local.next = local + 1; });
+          props.onCap(props.idx, () => { setLocal(local + 1); });
           return <host sum={props.tick + local} />;
         }
         export function App(props: { onLog: (s: string) => void; onCap: (idx: number, fn: () => void) => void }) {
-          const tick = useSource<i32>(0);
+          const [tick, setTick] = useState<i32>(0);
           const rows = useList<RowInit>([{ idx: 0 }, { idx: 1 }, { idx: 2 }]);
           return (
             <>
-              <host onTick={() => { tick.next = tick + 1; }} />
+              <host onTick={() => { setTick(tick + 1); }} />
               <List of={rows}>
                 {(r) => <Row idx={r.idx} tick={tick} onLog={props.onLog} onCap={props.onCap} />}
               </List>
@@ -2986,7 +2986,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const setB = new Map<number, (v: number) => void>();
 
       const mod = loadSource(`
-        import { useSource, useEffect, useList, List, type i32 } from "levia-js";
+        import { useState, useEffect, useList, List, type i32 } from "levia-js";
         type RowInit = { idx: i32 };
         function Row(props: {
           idx: i32;
@@ -2994,14 +2994,14 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onLogB: (s: string) => void;
           onCap: (idx: number, fa: (v: number) => void, fb: (v: number) => void) => void;
         }) {
-          const a = useSource<i32>(0);
-          const b = useSource<i32>(0);
+          const [a, setA] = useState<i32>(0);
+          const [b, setB] = useState<i32>(0);
           useEffect(() => { if (a > 0) props.onLogA(props.idx + ":" + a); }, [a]);
           useEffect(() => { if (b > 0) props.onLogB(props.idx + ":" + b); }, [b]);
           props.onCap(
             props.idx,
-            (v: number) => { a.next = v; },
-            (v: number) => { b.next = v; },
+            (v: number) => { setA(v); },
+            (v: number) => { setB(v); },
           );
           return <host a={a} b={b} />;
         }
@@ -3058,7 +3058,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const setLocal = new Map<number, (v: number) => void>();
 
       const mod = loadSource(`
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
         type RowInit = { idx: i32 };
         function Row(props: {
           idx: i32;
@@ -3066,7 +3066,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           onLog: (s: string) => void;
           onCap: (idx: number, fn: (v: number) => void) => void;
         }) {
-          const local = useSource<i32>(0);
+          const [local, setLocal] = useState<i32>(0);
           const derived = useMemo<i32>(() => props.tick * 10 + props.idx);
           useEffect(() => {
             props.onLog("d:" + props.idx + "=" + derived);
@@ -3074,15 +3074,15 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           useEffect(() => {
             if (local > 0) props.onLog("l:" + props.idx + "=" + local);
           }, [local]);
-          props.onCap(props.idx, (v: number) => { local.next = v; });
+          props.onCap(props.idx, (v: number) => { setLocal(v); });
           return <host d={derived} l={local} />;
         }
         export function App(props: { onLog: (s: string) => void; onCap: (idx: number, fn: (v: number) => void) => void }) {
-          const tick = useSource<i32>(0);
+          const [tick, setTick] = useState<i32>(0);
           const rows = useList<RowInit>([{ idx: 0 }, { idx: 1 }, { idx: 2 }]);
           return (
             <>
-              <host onTick={() => { tick.next = tick + 1; }} />
+              <host onTick={() => { setTick(tick + 1); }} />
               <List of={rows}>
                 {(r) => <Row idx={r.idx} tick={tick} onLog={props.onLog} onCap={props.onCap} />}
               </List>
@@ -3111,7 +3111,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
 
     it("extracts multi-level ancestor row CSE (__pRow, __pRow1) in nested <List> tables", () => {
       const src = `
-        import { useSource, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
 
         type OuterItem = { gid: i32 };
         type InnerItem = { cid: i32 };
@@ -3151,14 +3151,14 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
         }
 
         export function App(props: { onLog: (s: string) => void }) {
-          const tick = useSource<i32>(1);
-          const scale = useSource<i32>(10);
+          const [tick, setTick] = useState<i32>(1);
+          const [scale, setScale] = useState<i32>(10);
           const groups = useList<OuterItem>([{ gid: 1 }]);
           return (
             <>
               <host
-                onTick={() => { tick.next = tick + 1; }}
-                onScale={() => { scale.next = scale + 10; }}
+                onTick={() => { setTick(tick + 1); }}
+                onScale={() => { setScale(scale + 10); }}
               />
               <List of={groups}>
                 {(g) => (
@@ -3176,8 +3176,9 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       `;
 
       const { code } = compile(src);
-      expect(code).toContain("const __pRow = ");
-      expect(code).toContain("const __pRow1 = ");
+      expect(code).toContain("__ancId_0");
+      expect(code).toContain("const __aRow_0 = ");
+      expect(code).not.toContain("const __pRow1 = ");
 
       const log: string[] = [];
       const mod = loadSource(src);

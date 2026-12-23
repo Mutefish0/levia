@@ -1,0 +1,290 @@
+import { describe, expect, it } from "vitest";
+import * as runtime from "levia-js";
+import { compile } from "../parse.ts";
+import {
+  createDefaultPartitionHeuristic,
+  type PartitionHeuristic,
+} from "../partition.ts";
+import { loadCompiled } from "./compiled-module.ts";
+
+describe("Progressive Fiber-Tree Partitioning & Pluggable Heuristics", () => {
+  it("keeps small fragment children merged into parent table (zero extra tables)", () => {
+    const { code } = compile(
+      `
+      import { useState, useMemo, type Reactive, type i32 } from "levia-js";
+
+      function FragA(props: { x: Reactive<i32> }) {
+        const a = useMemo<i32>(() => props.x + 1);
+        return <host a={a} />;
+      }
+      function FragB(props: { x: Reactive<i32> }) {
+        const b = useMemo<i32>(() => props.x + 2);
+        return <host b={b} />;
+      }
+
+      export function App() {
+        const [x, setX] = useState<i32>(10);
+        return (
+          <host onInc={() => { setX(x + 1); }}>
+            <FragA x={x} />
+            <FragB x={x} />
+          </host>
+        );
+      }
+      `,
+      "SmallFragments.tsx",
+    );
+
+    // Only 1 table (App_Table), zero synthetic partition tables
+    expect(code.match(/createTable\(/g)?.length).toBe(1);
+    expect(code).not.toContain("__part_");
+  });
+
+  it("extracts consecutive same-type siblings with differing static props into ONE shared table", () => {
+    const src = `
+      import { useState, useMemo, useEffect, type Reactive, type i32 } from "levia-js";
+
+      function HeavyCard(props: { tag: i32; tick: Reactive<i32>; onLog: (tag: number, v: number) => void }) {
+        const [local, setLocal] = useState<i32>(props.tag);
+        const doubled = useMemo<i32>(() => local * 2 + props.tick);
+        useEffect(() => {
+          props.onLog(props.tag, doubled);
+        }, [doubled]);
+        return <host val={doubled} />;
+      }
+
+      export function App(props: { onLog: (tag: number, v: number) => void }) {
+        const [tick, setTick] = useState<i32>(0);
+        return (
+          <host onTick={() => { setTick(tick + 1); }}>
+            <HeavyCard tag={1} tick={tick} onLog={props.onLog} />
+            <HeavyCard tag={2} tick={tick} onLog={props.onLog} />
+            <HeavyCard tag={3} tick={tick} onLog={props.onLog} />
+            <HeavyCard tag={4} tick={tick} onLog={props.onLog} />
+          </host>
+        );
+      }
+    `;
+
+    // Use a low sharedGroupMinCols threshold so 4 HeavyCards (4*2=8 cols) trigger Principle 3 sharing
+    const { code } = compile(src, "SharedSiblings.tsx", {
+      partitionHeuristic: createDefaultPartitionHeuristic({
+        maxCols: 1000,
+        sharedGroupMinCols: 6,
+        sharedGroupMinCount: 2,
+      }),
+    });
+
+    // Must create 2 tables: App_Table + 1 shared HeavyCard table (NOT 4 separate tables!)
+    expect(code.match(/createTable\(/g)?.length).toBe(2);
+    expect(code).toContain("__part_0");
+
+    const seen = new Map<number, number>();
+    const mod = loadCompiled(code);
+    const host = mod.App({ onLog: (tag: number, v: number) => seen.set(tag, v) });
+    runtime.flush();
+    expect(seen.get(1)).toBe(2);
+    expect(seen.get(2)).toBe(4);
+    expect(seen.get(3)).toBe(6);
+    expect(seen.get(4)).toBe(8);
+
+    seen.clear();
+    host.props.onTick();
+    runtime.flush();
+    expect(seen.get(1)).toBe(3);
+    expect(seen.get(2)).toBe(5);
+    expect(seen.get(3)).toBe(7);
+    expect(seen.get(4)).toBe(9);
+
+    mod.App_unmount(0);
+    runtime.flush();
+  });
+
+  it("extracts a large single child when total columns exceed maxCols while keeping small siblings merged", () => {
+    const src = `
+      import { useState, useMemo, useEffect, type Reactive, type i32 } from "levia-js";
+
+      function Tiny(props: { tick: Reactive<i32>; onLog: (s: string) => void }) {
+        const t = useMemo<i32>(() => props.tick + 1);
+        useEffect(() => {
+          props.onLog("tiny:" + t);
+        }, [t]);
+        return <host />;
+      }
+
+      function BigSubtree(props: { tick: Reactive<i32>; onLog: (s: string) => void }) {
+        const [a, setA] = useState<i32>(1);
+        const [b, setB] = useState<i32>(2);
+        const [c, setC] = useState<i32>(3);
+        const d = useMemo<i32>(() => a + b + c + props.tick);
+        useEffect(() => {
+          props.onLog("big:" + d);
+        }, [d]);
+        return <host />;
+      }
+
+      export function App(props: { onLog: (s: string) => void }) {
+        const [tick, setTick] = useState<i32>(0);
+        return (
+          <host onTick={() => { setTick(tick + 1); }}>
+            <Tiny tick={tick} onLog={props.onLog} />
+            <BigSubtree tick={tick} onLog={props.onLog} />
+          </host>
+        );
+      }
+    `;
+
+    // App(1) + Tiny(1) + BigSubtree(4) = 6 > maxCols(3); fragmentCols(1) keeps Tiny merged and extracts BigSubtree!
+    const { code } = compile(src, "LargeSingleChild.tsx", {
+      partitionHeuristic: createDefaultPartitionHeuristic({
+        maxCols: 3,
+        fragmentCols: 1,
+      }),
+    });
+
+    expect(code.match(/createTable\(/g)?.length).toBe(2);
+    expect(code).toContain("__part_0");
+
+    const logs: string[] = [];
+    const mod = loadCompiled(code);
+    const host = mod.App({ onLog: (s: string) => logs.push(s) });
+    runtime.flush();
+    expect(logs).toEqual(["tiny:1", "big:6"]);
+
+    logs.length = 0;
+    host.props.onTick();
+    runtime.flush();
+    expect(logs).toEqual(["tiny:2", "big:7"]);
+
+    mod.App_unmount(0);
+    runtime.flush();
+  });
+
+  it("supports a fully custom pluggable PartitionHeuristic function", () => {
+    const visitedSums: number[] = [];
+    const customHeuristic: PartitionHeuristic = (tree) => {
+      visitedSums.push(tree.root.sumCol);
+      // Extract the second child of root if present and non-ref
+      if (tree.root.componentName === "App" && tree.root.children.length === 2) {
+        const second = tree.root.children[1];
+        if (second.kind === "component") {
+          return { extractions: [{ kind: "extract", parent: tree.root, child: second }] };
+        }
+      }
+      return { extractions: [] };
+    };
+
+    const { code } = compile(
+      `
+      import { useState, useMemo, type Reactive, type i32 } from "levia-js";
+      function ChildA(props: { x: Reactive<i32> }) {
+        const v = useMemo<i32>(() => props.x + 1);
+        return <host v={v} />;
+      }
+      function ChildB(props: { x: Reactive<i32> }) {
+        const v = useMemo<i32>(() => props.x + 10);
+        return <host v={v} />;
+      }
+      export function App() {
+        const [x, setX] = useState<i32>(5);
+        return (
+          <host onInc={() => { setX(x + 1); }}>
+            <ChildA x={x} />
+            <ChildB x={x} />
+          </host>
+        );
+      }
+      `,
+      "CustomHeuristic.tsx",
+      { partitionHeuristic: customHeuristic },
+    );
+
+    // Visited root (sumCol = 1+1+1 = 3) and extracted ChildB (sumCol = 1)
+    expect(visitedSums).toEqual([3, 1]);
+    expect(code.match(/createTable\(/g)?.length).toBe(2);
+  });
+
+  it("compiles a 6-level x 6-way static tree (9,331 instances) with DEFAULT heuristic into compact code without stack overflow", () => {
+    const src = `
+      import { createContext, useContext, useState, useMemo, useEffect, type Reactive } from "levia-js";
+
+      const TickCtx = createContext<{ tick: Reactive<number> }>();
+      type Props = { value: Reactive<number>; onLeaf: (v: number) => void };
+
+      function Layer6(props: Props) {
+        const { tick } = useContext(TickCtx);
+        const [local, setLocal] = useState<number>(0);
+        useEffect(() => { if (tick > 0) setLocal(local + 1); }, [tick]);
+        const value = useMemo<number>(() => props.value + local);
+        useEffect(() => { props.onLeaf(value); }, [value]);
+        return <host />;
+      }
+      function Layer5(props: Props) {
+        const { tick } = useContext(TickCtx);
+        const [local, setLocal] = useState<number>(0);
+        useEffect(() => { if (tick > 0) setLocal(local + 1); }, [tick]);
+        const value = useMemo<number>(() => props.value + local);
+        return <><Layer6 value={value} onLeaf={props.onLeaf} /><Layer6 value={value} onLeaf={props.onLeaf} /><Layer6 value={value} onLeaf={props.onLeaf} /><Layer6 value={value} onLeaf={props.onLeaf} /><Layer6 value={value} onLeaf={props.onLeaf} /><Layer6 value={value} onLeaf={props.onLeaf} /></>;
+      }
+      function Layer4(props: Props) {
+        const { tick } = useContext(TickCtx);
+        const [local, setLocal] = useState<number>(0);
+        useEffect(() => { if (tick > 0) setLocal(local + 1); }, [tick]);
+        const value = useMemo<number>(() => props.value + local);
+        return <><Layer5 value={value} onLeaf={props.onLeaf} /><Layer5 value={value} onLeaf={props.onLeaf} /><Layer5 value={value} onLeaf={props.onLeaf} /><Layer5 value={value} onLeaf={props.onLeaf} /><Layer5 value={value} onLeaf={props.onLeaf} /><Layer5 value={value} onLeaf={props.onLeaf} /></>;
+      }
+      function Layer3(props: Props) {
+        const { tick } = useContext(TickCtx);
+        const [local, setLocal] = useState<number>(0);
+        useEffect(() => { if (tick > 0) setLocal(local + 1); }, [tick]);
+        const value = useMemo<number>(() => props.value + local);
+        return <><Layer4 value={value} onLeaf={props.onLeaf} /><Layer4 value={value} onLeaf={props.onLeaf} /><Layer4 value={value} onLeaf={props.onLeaf} /><Layer4 value={value} onLeaf={props.onLeaf} /><Layer4 value={value} onLeaf={props.onLeaf} /><Layer4 value={value} onLeaf={props.onLeaf} /></>;
+      }
+      function Layer2(props: Props) {
+        const { tick } = useContext(TickCtx);
+        const [local, setLocal] = useState<number>(0);
+        useEffect(() => { if (tick > 0) setLocal(local + 1); }, [tick]);
+        const value = useMemo<number>(() => props.value + local);
+        return <><Layer3 value={value} onLeaf={props.onLeaf} /><Layer3 value={value} onLeaf={props.onLeaf} /><Layer3 value={value} onLeaf={props.onLeaf} /><Layer3 value={value} onLeaf={props.onLeaf} /><Layer3 value={value} onLeaf={props.onLeaf} /><Layer3 value={value} onLeaf={props.onLeaf} /></>;
+      }
+      function Layer1(props: Props) {
+        const { tick } = useContext(TickCtx);
+        const [local, setLocal] = useState<number>(0);
+        useEffect(() => { if (tick > 0) setLocal(local + 1); }, [tick]);
+        const value = useMemo<number>(() => props.value + local);
+        return <><Layer2 value={value} onLeaf={props.onLeaf} /><Layer2 value={value} onLeaf={props.onLeaf} /><Layer2 value={value} onLeaf={props.onLeaf} /><Layer2 value={value} onLeaf={props.onLeaf} /><Layer2 value={value} onLeaf={props.onLeaf} /><Layer2 value={value} onLeaf={props.onLeaf} /></>;
+      }
+
+      export function App(props: { onLeaf: (v: number) => void }) {
+        const [tick, setTick] = useState<number>(0);
+        return (
+          <host onTick={() => { setTick(tick + 1); }}>
+            <TickCtx.Provider tick={tick}>
+              <Layer1 value={tick} onLeaf={props.onLeaf} />
+            </TickCtx.Provider>
+          </host>
+        );
+      }
+    `;
+
+    // NO special flag needed! Default heuristic handles 6x6 tree out of the box!
+    const { code } = compile(src, "SixBySix.tsx");
+    // Compact output (well under 300 KB instead of 62.4 MB!)
+    expect(code.length).toBeLessThan(300_000);
+    expect(code).toContain("App_Table.count === 1");
+
+    let lastLeaf = -1;
+    const mod = loadCompiled(code);
+    const host = mod.App({ onLeaf: (v: number) => { lastLeaf = v; } });
+    runtime.flush();
+    expect(lastLeaf).toBe(0);
+
+    host.props.onTick();
+    runtime.flush();
+    // tick=1 + 6 layers each incremented local by 1 => 1 + 6 = 7
+    expect(lastLeaf).toBe(7);
+
+    mod.App_unmount(0);
+    runtime.flush();
+  });
+});
