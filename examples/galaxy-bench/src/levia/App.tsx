@@ -150,8 +150,7 @@ function App() {
     () => {
       const state = { id: 0 };
       const frame = () => {
-        if (!sky.busy) {
-          sky.begin();
+        if (sky.begin()) {
           setTick(tick + 1);
         }
         state.id = requestAnimationFrame(frame);

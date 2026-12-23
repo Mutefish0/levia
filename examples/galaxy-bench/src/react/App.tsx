@@ -144,8 +144,7 @@ function App() {
   useEffect(() => {
     let id = requestAnimationFrame(frame);
     function frame() {
-      if (!sky.busy) {
-        sky.begin();
+      if (sky.begin()) {
         setTick((n) => n + 1);
       }
       id = requestAnimationFrame(frame);

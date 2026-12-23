@@ -1,3 +1,5 @@
+import { interruptSample, recordFrame } from "./results.ts";
+
 const branches = 6;
 export const leafCount = branches ** 5;
 const starsPerArm = leafCount / branches;
@@ -80,14 +82,21 @@ let scale = 1,
   height = 1,
   ratio = 1;
 let visited = 0;
+let updateStart: number | undefined;
 export const sky = {
   busy: false,
-  frames: 0,
+  paused: false,
+  pause(paused: boolean) {
+    this.paused = paused;
+    updateStart = undefined;
+    interruptSample();
+  },
   left: 0,
   top: 0,
   right: 0,
   bottom: 0,
   begin() {
+    if (this.busy || this.paused) return false;
     this.busy = true;
     visited = 0;
     const w = Math.round(width * ratio),
@@ -112,6 +121,8 @@ export const sky = {
       -this.top * scale * ratio,
     );
     ctx.globalCompositeOperation = "lighter";
+    updateStart = performance.now();
+    return true;
   },
   draw(x: number, y: number, size: number, color: number) {
     ctx.drawImage(
@@ -128,19 +139,20 @@ export const sky = {
   },
   finishLeaf() {
     if (++visited !== leafCount) return;
+    // Includes leaf draw calls and scheduling delays, excludes the final blit.
+    if (updateStart !== undefined) recordFrame(updateStart, performance.now());
     if (canvas.width !== buffer.width || canvas.height !== buffer.height) {
       canvas.width = buffer.width;
       canvas.height = buffer.height;
     }
     screen.globalCompositeOperation = "copy";
     screen.drawImage(buffer, 0, 0);
-    this.frames++;
     this.busy = false;
   },
   reset() {
     nextStar = 0;
     this.busy = false;
-    this.frames = 0;
+    updateStart = undefined;
     screen.clearRect(0, 0, canvas.width, canvas.height);
   },
 };
