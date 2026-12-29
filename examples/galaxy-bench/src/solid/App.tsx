@@ -118,11 +118,12 @@ function Layer6(props: Props) {
   const value = createMemo(() => props.value + local());
   const view = useContext(DrawContext);
   const star = nextOrbit();
-  const angle = createMemo(() => star.phase + value() * star.speed);
-  const positionX = createMemo(() => Math.cos(angle()) * star.radius);
-  const positionY = createMemo(() => Math.sin(angle()) * star.radius);
   createEffect(() => {
-    view.draw(star, positionX(), positionY(), value());
+    const current = value();
+    const angle = star.phase + current * star.speed;
+    const x = Math.cos(angle) * star.radius;
+    const y = Math.sin(angle) * star.radius;
+    view.draw(star, x, y, current);
   });
   return null;
 }
