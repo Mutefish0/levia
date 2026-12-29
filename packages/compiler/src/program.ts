@@ -26,6 +26,7 @@ export function compileProgram(
     partitioned.components,
     entryName,
     options?.contexts,
+    { debugLocals: Boolean(options?.debugLocals) },
   );
   const optimized = optimizeProgram(flattened);
   const result = emitProgram(optimized, options);

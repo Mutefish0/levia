@@ -264,8 +264,8 @@ export function emitOperators(ctx: EmitContext): void {
     }
 
     opBody.push(
-      b.varDecl("const", "count", b.memberChain(t.archVar, "count")),
-      b.ifStmt(b.binary("===", b.id("count"), b.lit(0)), b.ret()),
+      b.varDecl("const", "__count", b.memberChain(t.archVar, "count")),
+      b.ifStmt(b.binary("===", b.id("__count"), b.lit(0)), b.ret()),
     );
 
     if (opDepMasks.size === 0) {
@@ -554,7 +554,7 @@ export function emitOperators(ctx: EmitContext): void {
                     b.exprStmt(
                       b.call(b.memberChain(`${t.name}_stagedSel`, "mark"), [
                         b.id("__r"),
-                        b.id("count"),
+                        b.id("__count"),
                       ]),
                     ),
                   ],
@@ -584,7 +584,7 @@ export function emitOperators(ctx: EmitContext): void {
                   b.exprStmt(
                     b.call(b.memberChain(`${seg.name}_sinkSel`, "mark"), [
                       b.id("__r"),
-                      b.id("count"),
+                      b.id("__count"),
                     ]),
                   ),
                 );
@@ -612,7 +612,7 @@ export function emitOperators(ctx: EmitContext): void {
             const forNode =
               loopMode === "sparse"
                 ? b.forRange("__di", "__dCnt", loopBody)
-                : b.forRange("__r", "count", loopBody);
+                : b.forRange("__r", "__count", loopBody);
 
             const hoistedGroup = hoistLoopAccessesAst([forNode]);
             const cseGroupBody = applyParentRowCSEAst(
@@ -1337,7 +1337,7 @@ export function emitOperators(ctx: EmitContext): void {
       }
     }
 
-    const hoistedSys = hoistLoopAccessesAst([b.forRange("__r", "count", sysLoopBody)]);
+    const hoistedSys = hoistLoopAccessesAst([b.forRange("__r", "__count", sysLoopBody)]);
     const finalSysBody = applyParentRowCSEAst(tables, t, hoistedSys.body, hoistedSys.decls);
     for (const d of hoistedSys.decls) opBody.push(d);
     for (const s of finalSysBody) opBody.push(s);

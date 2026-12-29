@@ -30,6 +30,12 @@ export interface LeviaPluginOptions {
    * When omitted, falls back to the generic `HostAdapter` backend.
    */
   backend?: CompilerBackend;
+  /**
+   * Emit local `const` bindings for reactive reads inside useEffect/useMemo/events
+   * so Chrome DevTools hover/watch/console inspection works seamlessly.
+   * Defaults to `true` in `vite` dev server (`serve`) and `false` in `vite build`.
+   */
+  debugLocals?: boolean;
 }
 
 function normalizePath(p: string): string {
@@ -210,6 +216,7 @@ export function levia(options: LeviaPluginOptions = {}): Plugin {
       const result = compileProjectFromLoader(filepath, {
         partitionHeuristic: options.partitionHeuristic,
         backend: options.backend,
+        debugLocals: options.debugLocals ?? viteMode === "serve",
         moduleCache,
         inlineNonComponentFiles: false,
         readFile(targetPath) {

@@ -567,6 +567,7 @@ export function expandComponent(
             idVar: "__id",
             nextPolicy: "readonly",
             nextPolicyContext: "useMemo",
+            debugLocals: ctx.debugLocals,
             ...(m.exprAst ? { sourceAst: m.exprAst } : {}),
           });
           const mountRes = rewriteInScope(ctx, m.expr, "expr", scope, {
@@ -576,6 +577,7 @@ export function expandComponent(
             nextPolicy: "readonly",
             nextPolicyContext: "useMemo",
             directMountLocals,
+            debugLocals: ctx.debugLocals,
             ...(m.exprAst ? { sourceAst: m.exprAst } : {}),
           });
           sysCode = sysRes.code;
@@ -674,6 +676,7 @@ export function expandComponent(
         idVar: "__id",
         nextPolicy: "readonly",
         nextPolicyContext: "useMemo",
+        debugLocals: ctx.debugLocals,
         ...(m.exprAst ? { sourceAst: m.exprAst } : {}),
       });
       const mountRes = rewriteInScope(ctx, m.expr, "expr", scope, {
@@ -683,6 +686,7 @@ export function expandComponent(
         nextPolicy: "readonly",
         nextPolicyContext: "useMemo",
         directMountLocals,
+        debugLocals: ctx.debugLocals,
         ...(m.exprAst ? { sourceAst: m.exprAst } : {}),
       });
 
@@ -884,6 +888,7 @@ export function expandComponent(
         rowVar: "__r",
         idVar: "__id",
         nextPolicy: "callback",
+        debugLocals: ctx.debugLocals,
         ...(eff.bodyAst ? { sourceAst: eff.bodyAst } : {}),
       });
       const mountRes = rewriteInScope(ctx, eff.body, "body", scope, {
@@ -893,6 +898,7 @@ export function expandComponent(
         nextPolicy: "callback",
         directMountLocals,
         wrapEarlyReturn: true,
+        debugLocals: ctx.debugLocals,
         ...(eff.bodyAst ? { sourceAst: eff.bodyAst } : {}),
       });
       const hookStep: FlattenedHookStep = {
@@ -1089,6 +1095,7 @@ export function expandComponent(
           nextPolicy: isEvent ? "callback" : "readonly",
           nextPolicyContext: isEvent ? "event handler" : "template binding",
           branchGuard: hGuard,
+          ...(isEvent && ctx.debugLocals ? { debugLocals: true } : {}),
           ...(p.exprAst ? { sourceAst: p.exprAst } : {}),
         });
         const mountRes = rewriteInScope(ctx, p.expr, "expr", scope, {
@@ -1099,6 +1106,7 @@ export function expandComponent(
           nextPolicyContext: isEvent ? "event handler" : "template binding",
           branchGuard: hGuard,
           directMountLocals,
+          ...(isEvent && ctx.debugLocals ? { debugLocals: true } : {}),
           ...(p.exprAst ? { sourceAst: p.exprAst } : {}),
         });
         if (!isEvent) {

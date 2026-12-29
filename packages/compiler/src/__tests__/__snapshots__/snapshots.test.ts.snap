@@ -104,9 +104,9 @@ const __dispose_stage_0 = registerStagingCommit(() => {
 });
 
 const __dispose_op_0 = defineOperator(() => {
-  const count = Counter_Table.count;
+  const __count = Counter_Table.count;
 
-  if (count === 0) return;
+  if (__count === 0) return;
   if (!Counter_hasLifecycle && (Counter_deltaColMask0 & 3) === 0) return;
 
   if (!Counter_hasLifecycle) {
@@ -120,7 +120,7 @@ const __dispose_op_0 = defineOperator(() => {
       const __l2 = Counter_Table.cols.doubled;
       const __l3 = Counter_Table.cols.doubled__prev;
 
-      for (let __r = 0; __r < count; __r++) {
+      for (let __r = 0; __r < __count; __r++) {
         if (__l0[__r] !== __l1[__r]) {
           const __prevM0 = __l2[__r];
           const __nextM0 = __l1[__r] * 2 | 0;
@@ -141,7 +141,7 @@ const __dispose_op_0 = defineOperator(() => {
       const __l2 = Counter_Table.cols.__static_props$onLog;
       const __l3 = Counter_Table.cols.__hostDirty0;
 
-      for (let __r = 0; __r < count; __r++) {
+      for (let __r = 0; __r < __count; __r++) {
         if (__l0[__r] !== __l1[__r]) {
           __l2[__r](__l1[__r]);
           __l3[__r] = 1;
@@ -176,7 +176,7 @@ const __dispose_op_0 = defineOperator(() => {
   const __l7 = Counter_Table.cols.__static_props$onLog;
   const __l8 = Counter_Table.cols.__hostDirty0;
 
-  for (let __r = 0; __r < count; __r++) {
+  for (let __r = 0; __r < __count; __r++) {
     const __st = col___state[__r];
 
     if (__st === 3) continue;
@@ -703,9 +703,9 @@ const __dispose_mutations = registerRowMutations(() => {
 });
 
 const __dispose_op_0 = defineOperator(() => {
-  const count = App_Table.count;
+  const __count = App_Table.count;
 
-  if (count === 0) return;
+  if (__count === 0) return;
   if (!App_hasLifecycle) return;
 
   const cols = App_Table.cols;
@@ -717,7 +717,7 @@ const __dispose_op_0 = defineOperator(() => {
   const __l3 = App_Table.cols.__list_list1;
   const __l4 = App_Table.cols.__list_list2;
 
-  for (let __r = 0; __r < count; __r++) {
+  for (let __r = 0; __r < __count; __r++) {
     const __st = col___state[__r];
 
     if (__st === 3) continue;
@@ -743,9 +743,9 @@ const __dispose_op_0 = defineOperator(() => {
 });
 
 const __dispose_op_1 = defineOperator(() => {
-  const count = App_List0_Table.count;
+  const __count = App_List0_Table.count;
 
-  if (count === 0) return;
+  if (__count === 0) return;
   if (!App_List0_hasLifecycle && (App_deltaColMask0 & 1) === 0) return;
 
   if (!App_List0_hasLifecycle) {
@@ -762,12 +762,12 @@ const __dispose_op_1 = defineOperator(() => {
       const __r0_2 = __l4[0];
 
       if (__r0_0 !== __r0_1) {
-        for (let __r = 0; __r < count; __r++) {
+        for (let __r = 0; __r < __count; __r++) {
           if (__r0_1 > 0) __r0_2("upd:Card" + __l5[__r]);
         }
       }
     } else {
-      for (let __r = 0; __r < count; __r++) {
+      for (let __r = 0; __r < __count; __r++) {
         const __pRow = __l1[__l2[__r]];
 
         if (__l0[__pRow] !== __l3[__pRow]) {
@@ -792,7 +792,7 @@ const __dispose_op_1 = defineOperator(() => {
   const __l6 = App_Table.cols.tick;
   const __l7 = App_Table.cols.tick__prev;
 
-  for (let __r = 0; __r < count; __r++) {
+  for (let __r = 0; __r < __count; __r++) {
     const __st = col___state[__r];
 
     if (__st === 3) continue;
@@ -824,9 +824,9 @@ const __dispose_op_1 = defineOperator(() => {
 });
 
 const __dispose_op_2 = defineOperator(() => {
-  const count = App_Table.count;
+  const __count = App_Table.count;
 
-  if (count === 0) return;
+  if (__count === 0) return;
   if (!App_hasLifecycle && (App_deltaColMask0 & 1) === 0) return;
 
   if (!App_hasLifecycle) {
@@ -834,7 +834,7 @@ const __dispose_op_2 = defineOperator(() => {
     const __l1 = App_Table.cols.tick;
     const __l2 = App_Table.cols.__static_props$log;
 
-    for (let __r = 0; __r < count; __r++) {
+    for (let __r = 0; __r < __count; __r++) {
       if (__l0[__r] !== __l1[__r]) {
         if (__l1[__r] > 0) __l2[__r]("upd:Panel");
       }
@@ -853,7 +853,7 @@ const __dispose_op_2 = defineOperator(() => {
   const __l3 = App_Table.cols.tick;
   const __l4 = App_Table.cols.tick__prev;
 
-  for (let __r = 0; __r < count; __r++) {
+  for (let __r = 0; __r < __count; __r++) {
     const __st = col___state[__r];
 
     if (__st === 3) continue;
@@ -881,9 +881,9 @@ const __dispose_op_2 = defineOperator(() => {
 });
 
 const __dispose_op_3 = defineOperator(() => {
-  const count = App_List1_Table.count;
+  const __count = App_List1_Table.count;
 
-  if (count === 0) return;
+  if (__count === 0) return;
   if (!App_List1_hasLifecycle && (App_deltaColMask0 & 1) === 0) return;
 
   if (!App_List1_hasLifecycle) {
@@ -900,12 +900,12 @@ const __dispose_op_3 = defineOperator(() => {
       const __r0_2 = __l4[0];
 
       if (__r0_0 !== __r0_1) {
-        for (let __r = 0; __r < count; __r++) {
+        for (let __r = 0; __r < __count; __r++) {
           if (__r0_1 > 0) __r0_2("upd:Card" + __l5[__r]);
         }
       }
     } else {
-      for (let __r = 0; __r < count; __r++) {
+      for (let __r = 0; __r < __count; __r++) {
         const __pRow = __l1[__l2[__r]];
 
         if (__l0[__pRow] !== __l3[__pRow]) {
@@ -930,7 +930,7 @@ const __dispose_op_3 = defineOperator(() => {
   const __l6 = App_Table.cols.tick;
   const __l7 = App_Table.cols.tick__prev;
 
-  for (let __r = 0; __r < count; __r++) {
+  for (let __r = 0; __r < __count; __r++) {
     const __st = col___state[__r];
 
     if (__st === 3) continue;
@@ -962,16 +962,16 @@ const __dispose_op_3 = defineOperator(() => {
 });
 
 const __dispose_op_4 = defineOperator(() => {
-  const count = App_Table.count;
+  const __count = App_Table.count;
 
-  if (count === 0) return;
+  if (__count === 0) return;
   if (!App_hasLifecycle) return;
 
   const cols = App_Table.cols;
   const col___state = cols.__state;
   let __dirty = false;
 
-  for (let __r = 0; __r < count; __r++) {
+  for (let __r = 0; __r < __count; __r++) {
     const __st = col___state[__r];
 
     if (__st === 3) continue;

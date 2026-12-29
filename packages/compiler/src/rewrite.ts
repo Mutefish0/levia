@@ -40,7 +40,12 @@ export interface ReactiveRewriteOptions {
   recordVars?: ReadonlySet<string>;
   /** Reactive record prop keys on propsName (forbids props.pos.x = 1 while allowing plain mutable prop objects like props.log.count++) */
   recordPropKeys?: ReadonlySet<string>;
-  emitField?: (name: string, key: string, nested: boolean) => string | undefined;
+  emitField?: (
+    name: string,
+    key: string,
+    nested: boolean,
+    fnDepth?: number,
+  ) => string | undefined;
   /** Optional 2-level member access rewrite (e.g. props.pos.x or ctx.pos.x) */
   emitNestedField?: (
     objName: string,
@@ -49,7 +54,7 @@ export interface ReactiveRewriteOptions {
     nested: boolean,
   ) => string | undefined;
   /** 读取已提交的当前值 x */
-  emitRead: (name: string, nested: boolean) => string;
+  emitRead: (name: string, nested: boolean, fnDepth?: number) => string;
   /** 生成 setX(value) 写入代码 */
   emitAssign: (
     name: string,
@@ -624,7 +629,7 @@ export function rewriteScopeAware(
             reads.add(name);
             node.shorthand = false;
             node.value = parseReplacementExpr(
-              options.emitRead(name, fnDepth > 0),
+              options.emitRead(name, fnDepth > 0, fnDepth),
               node.value.loc,
             );
             this.skip();
@@ -687,6 +692,7 @@ export function rewriteScopeAware(
             node.object.name,
             node.property.name,
             fnDepth > 0,
+            fnDepth,
           );
           if (replacement) {
             this.replace(parseReplacementExpr(replacement, node.loc) as any);
@@ -732,7 +738,7 @@ export function rewriteScopeAware(
             reads.add(node.name);
             this.replace(
               parseReplacementExpr(
-                options.emitRead(node.name, fnDepth > 0),
+                options.emitRead(node.name, fnDepth > 0, fnDepth),
                 node.loc,
               ) as any,
             );

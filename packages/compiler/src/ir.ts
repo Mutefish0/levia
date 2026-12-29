@@ -249,6 +249,8 @@ export interface CompileProgramOptions {
   sourceMapSource?: string;
   /** Optional original source content for SourceMap `sourcesContent` */
   sourceMapContent?: string;
+  /** Emit local `const` bindings for reactive reads inside useEffect/useMemo/events for DevTools hover inspection (dev only) */
+  debugLocals?: boolean;
 }
 
 export interface ProjectLoader {
@@ -256,6 +258,8 @@ export interface ProjectLoader {
   partitionHeuristic?: PartitionHeuristic | PartitionHeuristicOptions | false;
   /** Optional pluggable renderer codegen backend (e.g. `dom()` from `@levia/dom/compiler`). */
   backend?: CompilerBackend;
+  /** Emit local `const` bindings for reactive reads for DevTools hover inspection (dev only) */
+  debugLocals?: boolean;
   readFile(filePath: string): string;
   resolveImport(fromFile: string, specifier: string): string | null;
   /** Optional per-file parsed module cache (reused across Vite HMR updates) */

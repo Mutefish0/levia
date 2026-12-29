@@ -3,7 +3,13 @@ import {
   parseSnippetWithOxc,
   rewriteTopLevelReturnsToBreakAst,
 } from "../ast.js";
-import { b, cloneAst, printExpr, type AstNode } from "../ast-builder.js";
+import {
+  b,
+  cloneAst,
+  parseJsExpr,
+  printExpr,
+  type AstNode,
+} from "../ast-builder.js";
 import type { HostGuardIR } from "../ir.js";
 import {
   rewriteScopeAware,
@@ -46,6 +52,8 @@ export function rewriteInScope(
     wrapEarlyReturn?: boolean;
     /** Pre-parsed loc-attached AST node from parse.ts (avoids string re-parsing) */
     sourceAst?: AstNode;
+    /** Emit local `const` bindings for reactive reads for DevTools hover inspection */
+    debugLocals?: boolean;
   },
 ): {
   ast: AstNode;
@@ -112,6 +120,40 @@ export function rewriteInScope(
   const { ast, text, unwrap } = parsed;
   const depsMap = new Map<string, ColumnRef>();
   let usesId = false;
+
+  // Determine debugLocals injection target & depth when enabled
+  type DebugInjectKind = "body" | "iife" | "fnBody" | "fnExpr" | "wrapExpr";
+  let debugInjectKind: DebugInjectKind | null = null;
+  let debugTargetDepth = -1;
+  if (opts.debugLocals) {
+    if (kind === "body") {
+      debugInjectKind = "body";
+      debugTargetDepth = 0;
+    } else if (
+      ast?.type === "CallExpression" &&
+      (ast.arguments?.length ?? 0) === 0 &&
+      ast.callee?.type === "ArrowFunctionExpression" &&
+      ast.callee.body?.type === "BlockStatement"
+    ) {
+      debugInjectKind = "iife";
+      debugTargetDepth = 1;
+    } else if (
+      (ast?.type === "ArrowFunctionExpression" ||
+        ast?.type === "FunctionExpression") &&
+      ast.body?.type === "BlockStatement"
+    ) {
+      debugInjectKind = "fnBody";
+      debugTargetDepth = 1;
+    } else if (ast?.type === "ArrowFunctionExpression") {
+      debugInjectKind = "fnExpr";
+      debugTargetDepth = 1;
+    } else {
+      debugInjectKind = "wrapExpr";
+      debugTargetDepth = 0;
+    }
+  }
+  const debugBindings = new Map<string, string>();
+  const debugRecordFields = new Map<string, Map<string, string>>();
 
   const reactiveVars = new Set<string>([
     ...scope.localReactive.keys(),
@@ -363,7 +405,30 @@ export function rewriteInScope(
     );
   }
 
-  function emitRead(name: string, nested: boolean): string {
+  function emitRead(name: string, nested: boolean, fnDepth = 0): string {
+    const raw = emitReadRaw(name, nested);
+    if (
+      debugInjectKind !== null &&
+      fnDepth === debugTargetDepth &&
+      raw !== name &&
+      !name.startsWith("__") &&
+      !scope.localStatics.has(name) &&
+      !scope.localLists.has(name) &&
+      !scope.localResources.has(name) &&
+      name !== scope.propsParam
+    ) {
+      if (debugRecordFields.has(name)) {
+        debugRecordFields.delete(name);
+      }
+      if (!debugBindings.has(name)) {
+        debugBindings.set(name, raw);
+      }
+      return name;
+    }
+    return raw;
+  }
+
+  function emitReadRaw(name: string, nested: boolean): string {
     if (scope.loopItem?.indexName && name === scope.loopItem.indexName) {
       if (nested) usesId = true;
       return makeRowAccessExpr(
@@ -516,7 +581,7 @@ export function rewriteInScope(
         const markExpr =
           ref.tableIdx === scope.table.index
             ? targetTable.isLoop
-              ? `__sm${aMeta.wordIdx} |= ${aMeta.bitMask}, ${targetTable.name}_stagedSel.mark(${opts.rowVar}, count)`
+              ? `__sm${aMeta.wordIdx} |= ${aMeta.bitMask}, ${targetTable.name}_stagedSel.mark(${opts.rowVar}, __count)`
               : `__sm${aMeta.wordIdx} |= ${aMeta.bitMask}`
             : targetTable.isLoop
               ? `${targetTable.name}_stagedColMask${aMeta.wordIdx} |= ${aMeta.bitMask}, ${targetTable.name}_stagedSel.markAll()`
@@ -564,7 +629,7 @@ export function rewriteInScope(
         const markExpr =
           ref.tableIdx === scope.table.index
             ? targetTable.isLoop
-              ? `__sm${aMeta.wordIdx} |= ${aMeta.bitMask}, ${targetTable.name}_stagedSel.mark(${opts.rowVar}, count)`
+              ? `__sm${aMeta.wordIdx} |= ${aMeta.bitMask}, ${targetTable.name}_stagedSel.mark(${opts.rowVar}, __count)`
               : `__sm${aMeta.wordIdx} |= ${aMeta.bitMask}`
             : targetTable.isLoop
               ? `${targetTable.name}_stagedColMask${aMeta.wordIdx} |= ${aMeta.bitMask}, ${targetTable.name}_stagedSel.markAll()`
@@ -658,7 +723,7 @@ export function rewriteInScope(
       if (targetTable.isLoop) {
         markParts.push(
           targetTable.index === scope.table.index
-            ? `${targetTable.name}_stagedSel.mark(${opts.rowVar}, count)`
+            ? `${targetTable.name}_stagedSel.mark(${opts.rowVar}, __count)`
             : `${targetTable.name}_stagedSel.markAll()`,
         );
       }
@@ -1020,11 +1085,32 @@ export function rewriteInScope(
       }
       return undefined;
     },
-    emitField(objName, propKey, nested) {
+    emitField(objName, propKey, nested, fnDepth = 0) {
+      const maybeDebugRecord = (fieldExpr: string | undefined): string | undefined => {
+        if (
+          fieldExpr &&
+          debugInjectKind !== null &&
+          fnDepth === debugTargetDepth &&
+          !objName.startsWith("__") &&
+          !debugBindings.has(objName)
+        ) {
+          let fieldsMap = debugRecordFields.get(objName);
+          if (!fieldsMap) {
+            fieldsMap = new Map();
+            debugRecordFields.set(objName, fieldsMap);
+          }
+          if (!fieldsMap.has(propKey)) {
+            fieldsMap.set(propKey, fieldExpr);
+          }
+          return `${objName}.${propKey}`;
+        }
+        return fieldExpr;
+      };
+
       // Local 1-level record state field access: pos.x (direct column read, zero escaping)
       const localRec = scope.localRecords.get(objName);
       if (localRec) {
-        return emitRecordFieldRead(localRec, propKey, nested, objName);
+        return maybeDebugRecord(emitRecordFieldRead(localRec, propKey, nested, objName));
       }
 
       // Destructured Reactive<Record> prop field access: pos.x
@@ -1032,14 +1118,14 @@ export function rewriteInScope(
       if (destPropKey !== undefined) {
         const binding = scope.propBindings.get(destPropKey);
         if (binding?.kind === "reactive" && binding.recordRef) {
-          return emitRecordFieldRead(binding.recordRef, propKey, nested, objName);
+          return maybeDebugRecord(emitRecordFieldRead(binding.recordRef, propKey, nested, objName));
         }
       }
 
       // Destructured Context Reactive<Record> field access: pos.x
       const destCtxBinding = scope.destructuredContexts?.get(objName);
       if (destCtxBinding?.kind === "reactive" && destCtxBinding.recordRef) {
-        return emitRecordFieldRead(destCtxBinding.recordRef, propKey, nested, objName);
+        return maybeDebugRecord(emitRecordFieldRead(destCtxBinding.recordRef, propKey, nested, objName));
       }
       // Loop item field access: item.id / item.x
       if (scope.loopItem && objName === scope.loopItem.itemName) {
@@ -1094,7 +1180,63 @@ export function rewriteInScope(
   });
 
   let outAst: AstNode = res.ast;
-  let code = unwrap(res.code);
+  const debugDecls: AstNode[] = [];
+  if (debugInjectKind !== null) {
+    for (const [varName, expr] of debugBindings) {
+      debugDecls.push(b.varDecl("const", varName, parseJsExpr(expr)));
+    }
+    for (const [recName, fieldsMap] of debugRecordFields) {
+      if (debugBindings.has(recName)) continue;
+      debugDecls.push(
+        b.varDecl(
+          "const",
+          recName,
+          b.obj(
+            [...fieldsMap.entries()].map(([k, expr]) => [k, parseJsExpr(expr)]),
+          ),
+        ),
+      );
+    }
+  }
+  if (debugDecls.length > 0) {
+    if (debugInjectKind === "body" && outAst.type === "BlockStatement") {
+      outAst.body.unshift(...debugDecls);
+    } else if (
+      debugInjectKind === "iife" &&
+      outAst.type === "CallExpression" &&
+      outAst.callee?.body?.type === "BlockStatement"
+    ) {
+      outAst.callee.body.body.unshift(...debugDecls);
+    } else if (
+      debugInjectKind === "fnBody" &&
+      outAst.body?.type === "BlockStatement"
+    ) {
+      outAst.body.body.unshift(...debugDecls);
+    } else if (
+      debugInjectKind === "fnExpr" &&
+      outAst.type === "ArrowFunctionExpression" &&
+      outAst.body?.type !== "BlockStatement"
+    ) {
+      const bodyLoc = outAst.body?.loc;
+      const retStmt: AstNode = {
+        type: "ReturnStatement",
+        argument: outAst.body,
+        ...(bodyLoc ? { loc: bodyLoc } : {}),
+      };
+      outAst.body = b.block([...debugDecls, retStmt]);
+      outAst.expression = false;
+    } else if (debugInjectKind === "wrapExpr") {
+      const exprLoc = outAst.loc;
+      const retStmt: AstNode = {
+        type: "ReturnStatement",
+        argument: outAst,
+        ...(exprLoc ? { loc: exprLoc } : {}),
+      };
+      outAst = b.call(b.arrow([], [...debugDecls, retStmt]), [], exprLoc);
+    }
+  }
+
+  let code = unwrap(debugDecls.length > 0 ? printExpr(outAst) : res.code);
   const hasExternalWrite = [...res.writes.values()].some((s) =>
     s.has("external"),
   );

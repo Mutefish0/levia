@@ -167,6 +167,7 @@ export function compileProjectFromLoader(
     contexts: allContexts,
     sourceMapSource: entryFile,
     sourceMapContent: entrySource,
+    debugLocals: loader.debugLocals,
   });
 
   return {
@@ -209,6 +210,7 @@ export function compile(
   options?: {
     backend?: CompilerBackend;
     partitionHeuristic?: PartitionHeuristic | PartitionHeuristicOptions | false;
+    debugLocals?: boolean;
   },
 ): CompileResult {
   const parsed = parseModule(source, filename);
@@ -225,6 +227,7 @@ export function compile(
   return compileProgram(parsed.components, undefined, {
     partitionHeuristic: options?.partitionHeuristic,
     backend: options?.backend,
+    debugLocals: options?.debugLocals,
     extraRuntimeImports: parsed.extraRuntimeImports,
     prelude,
     contexts: parsed.contexts,

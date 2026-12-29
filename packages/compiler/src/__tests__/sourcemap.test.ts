@@ -100,4 +100,53 @@ describe("Levia AST Codegen & V3 SourceMap", () => {
     expect(mappedLines.has(10)).toBe(true); // return (
     expect(mappedLines.has(14)).toBe(true); // setCount(count + 1) inside onClick
   });
+
+  it("emits local const bindings for reactive vars when debugLocals is true and omits them when false", () => {
+    const src = `
+      import { useState, useMemo, useEffect } from "levia-js";
+
+      export function Sim() {
+        const [dx, setDx] = useState<number>(3);
+        const [pos, setPos] = useState<{ x: number; y: number }>({ x: 1, y: 2 });
+        const inv = useMemo<number>(() => 1 / dx);
+        const sum = useMemo<number>(() => {
+          return dx + inv;
+        });
+
+        useEffect(() => {
+          if (dx === 0) return;
+          const res = pos.x + sum + inv;
+          void res;
+        }, [dx, pos.x, sum, inv]);
+
+        return (
+          <host
+            onClick={() => {
+              setDx(dx + 1);
+            }}
+            onReset={() => setPos({ x: 0, y: 0 })}
+          />
+        );
+      }
+    `;
+
+    const devRes = compile(src, "src/Sim.tsx", { debugLocals: true });
+    // useEffect has local const bindings for dx, inv, sum, and record pos
+    expect(devRes.code).toContain("const dx =");
+    expect(devRes.code).toContain("const inv =");
+    expect(devRes.code).toContain("const sum =");
+    expect(devRes.code).toContain("const pos = {");
+    expect(devRes.code).toContain("const res = pos.x + sum + inv;");
+    // useMemo preserves readable expression using local bindings
+    expect(devRes.code).toContain("return 1 / dx;");
+    expect(devRes.code).toContain("return dx + inv;");
+    // onClick binds dx locally
+    expect(devRes.code).toContain("Sim_set_dx(__id, __myGen, dx + 1)");
+
+    const prodRes = compile(src, "src/Sim.tsx", { debugLocals: false });
+    expect(prodRes.code).not.toContain("const dx =");
+    expect(prodRes.code).not.toContain("const inv =");
+    expect(prodRes.code).not.toContain("const sum =");
+    expect(prodRes.code).not.toContain("const pos = {");
+  });
 });

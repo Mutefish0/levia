@@ -102,6 +102,7 @@ export interface FlattenContext {
   setterInitHooks: SetterInitHook[];
   recordInitHooks: RecordInitHook[];
   recordSetterInitHooks: RecordSetterInitHook[];
+  debugLocals: boolean;
   nextUid: () => number;
   createTable: (opts: CreateTableOptions) => TableSpec;
   createSegment: (table: TableSpec, suffix?: string) => SystemSegment;
@@ -110,6 +111,7 @@ export interface FlattenContext {
 export function createFlattenContext(
   components: ComponentIR[],
   contextDecls: readonly ContextDeclIR[],
+  opts?: { debugLocals?: boolean },
 ): FlattenContext {
   const compMap = new Map<string, ComponentIR>();
   for (const c of components) compMap.set(c.name, c);
@@ -181,6 +183,7 @@ export function createFlattenContext(
     setterInitHooks: [],
     recordInitHooks: [],
     recordSetterInitHooks: [],
+    debugLocals: Boolean(opts?.debugLocals),
     nextUid: () => uidCounter++,
     createTable,
     createSegment,

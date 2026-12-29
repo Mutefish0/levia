@@ -11,12 +11,13 @@ export function flattenProgram(
   components: ComponentIR[],
   entryName?: string,
   contextDecls: readonly ContextDeclIR[] = [],
+  opts?: { debugLocals?: boolean },
 ): FlattenedProgram {
   if (components.length === 0) {
     throw new Error("[Levia] No components provided to compileProgram.");
   }
 
-  const ctx = createFlattenContext(components, contextDecls);
+  const ctx = createFlattenContext(components, contextDecls, opts);
 
   // Entry component: explicit name, or first component not referenced only as a child
   const childNames = new Set<string>();

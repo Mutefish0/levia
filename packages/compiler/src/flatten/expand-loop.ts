@@ -125,6 +125,7 @@ export function expandLoopBody(
           nextPolicy: isEvent ? "callback" : "readonly",
           nextPolicyContext: isEvent ? "event handler" : "template binding",
           branchGuard: hGuard,
+          ...(isEvent && ctx.debugLocals ? { debugLocals: true } : {}),
           ...(p.exprAst ? { sourceAst: p.exprAst } : {}),
         });
         if (!isEvent) {
