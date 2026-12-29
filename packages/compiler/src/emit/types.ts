@@ -1,4 +1,3 @@
-import type { SourceLoc } from "../ast-builder.js";
 import type {
   BackendEmitContext,
   CompilerBackend,
@@ -57,9 +56,6 @@ export interface EmitContext {
   backend: CompilerBackend;
   backendCtx: BackendEmitContext;
   emitter: CodeEmitter;
-  lines: string[];
-  pushLine: (text: string, loc?: SourceLoc) => void;
-  pushLines: (items: readonly string[], loc?: SourceLoc) => void;
   useTemplateFeature: boolean;
   templatePlan: HostTemplatePlan;
   tableHasRowSel: (t: TableSpec) => boolean;

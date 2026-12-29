@@ -1,5 +1,6 @@
 import type { AtomicType } from "levia-js";
 import { findMemberCall, parseSnippetWithOxc } from "../ast.js";
+import { b, cloneAst, parseJsStmts, type AstNode } from "../ast-builder.js";
 import type {
   ComponentIR,
   HostGuardIR,
@@ -8,6 +9,7 @@ import type {
 import { buildCallGraph, traceCallChain } from "../call-graph.js";
 import {
   coerceExpr,
+  coerceExprAst,
   type ColumnRef,
   type FlattenedBranch,
   type FlattenedHookStep,
@@ -21,6 +23,7 @@ import {
 } from "../plan.js";
 import {
   addInitLine,
+  addInitStmt,
   checkNoTopLevelListCalls,
   getInitBucket,
   type FlattenContext,
@@ -344,6 +347,7 @@ export function expandComponent(
         guard,
         `${table.archVar}.cols.${colName}[__r] = createList(${fieldsSpec}, ${initArg});`,
       );
+      initialSeg.initializedLists.add(colName);
     } else if (step.kind === "atomic") {
       const a = comp.atomics[step.index];
       const colName = `${prefix}${a.name}`;
@@ -353,12 +357,21 @@ export function expandComponent(
         idVar: "__id",
         nextPolicy: "init",
         directMountLocals,
+        ...(a.initAst ? { sourceAst: a.initAst } : {}),
       });
-      const coerced = coerceExpr(a.type, res.code);
-      addInitLine(
+      const coercedAst = coerceExprAst(a.type, cloneAst(res.ast));
+      addInitStmt(
         initialSeg,
         guard,
-        `{ const __v = ${coerced}; ${table.archVar}.cols.${colName}[__r] = __v; ${table.archVar}.cols.${colName}__next[__r] = __v; if (${table.archVar}.cols.${colName}__prev) ${table.archVar}.cols.${colName}__prev[__r] = __v; }`,
+        b.block([
+          b.varDecl("const", "__v", coercedAst, a.loc),
+          b.exprStmt(b.assign(b.idx(b.memberChain(table.archVar, "cols", colName), "__r"), b.id("__v"))),
+          b.exprStmt(b.assign(b.idx(b.memberChain(table.archVar, "cols", `${colName}__next`), "__r"), b.id("__v"))),
+          b.ifStmt(
+            b.memberChain(table.archVar, "cols", `${colName}__prev`),
+            b.exprStmt(b.assign(b.idx(b.memberChain(table.archVar, "cols", `${colName}__prev`), "__r"), b.id("__v"))),
+          ),
+        ]),
       );
     } else if (step.kind === "record") {
       const rec = comp.records![step.index];
@@ -465,20 +478,21 @@ export function expandComponent(
         const recSelfColReads = new Set<string>();
         let usesId = false;
         let sysCode = "";
+        let sysAst: any;
         let mountCode = "";
         const recordFieldsOut: Array<{
           fieldName: string;
           colName: string;
           type: AtomicType;
           sysFieldExpr?: string;
+          sysFieldAst?: any;
         }> = [];
 
         // Zero-alloc object literal fast path: useMemo<T>(() => ({ x: ..., y: ... }))
-        const { ast: exprAst, text: exprText } = parseSnippetWithOxc(
-          m.expr,
-          "expr",
-        );
-        let objNode: any = exprAst;
+        const parsedMemo = m.exprAst
+          ? { ast: m.exprAst, text: m.expr }
+          : parseSnippetWithOxc(m.expr, "expr");
+        let objNode: any = parsedMemo.ast;
         while (objNode?.type === "ParenthesizedExpression") {
           objNode = objNode.expression;
         }
@@ -504,13 +518,16 @@ export function expandComponent(
             usedLiteralFastPath = true;
             for (const f of recMeta.fields) {
               const valNode = propNodes.get(f.fieldName)!;
-              const rawFieldExpr = exprText.slice(valNode.start, valNode.end);
+              const rawFieldExpr = m.exprAst
+                ? ""
+                : parsedMemo.text.slice(valNode.start, valNode.end);
               const fSys = rewriteInScope(ctx, rawFieldExpr, "expr", scope, {
                 mode: "system",
                 rowVar: "__r",
                 idVar: "__id",
                 nextPolicy: "readonly",
                 nextPolicyContext: "useMemo",
+                ...(m.exprAst ? { sourceAst: valNode } : {}),
               });
               const fMount = rewriteInScope(ctx, rawFieldExpr, "expr", scope, {
                 mode: "mount",
@@ -519,6 +536,7 @@ export function expandComponent(
                 nextPolicy: "readonly",
                 nextPolicyContext: "useMemo",
                 directMountLocals,
+                ...(m.exprAst ? { sourceAst: valNode } : {}),
               });
               for (const d of fSys.deps) {
                 depsMap.set(`${d.tableIdx}:${d.colName}`, d);
@@ -530,6 +548,7 @@ export function expandComponent(
                 colName: f.colName,
                 type: f.type,
                 sysFieldExpr: fSys.code,
+                sysFieldAst: fSys.ast,
               });
               const coerced = coerceExpr(f.type, fMount.code);
               addInitLine(
@@ -548,6 +567,7 @@ export function expandComponent(
             idVar: "__id",
             nextPolicy: "readonly",
             nextPolicyContext: "useMemo",
+            ...(m.exprAst ? { sourceAst: m.exprAst } : {}),
           });
           const mountRes = rewriteInScope(ctx, m.expr, "expr", scope, {
             mode: "mount",
@@ -556,8 +576,10 @@ export function expandComponent(
             nextPolicy: "readonly",
             nextPolicyContext: "useMemo",
             directMountLocals,
+            ...(m.exprAst ? { sourceAst: m.exprAst } : {}),
           });
           sysCode = sysRes.code;
+          sysAst = sysRes.ast;
           mountCode = mountRes.code;
           usesId = sysRes.usesId;
           for (const d of sysRes.deps) {
@@ -633,6 +655,7 @@ export function expandComponent(
           guard,
           recordFields: recordFieldsOut,
           sysCode,
+          ...(sysAst ? { sysAst } : {}),
           mountCode,
           deps: [...depsMap.values()],
           usesId,
@@ -651,6 +674,7 @@ export function expandComponent(
         idVar: "__id",
         nextPolicy: "readonly",
         nextPolicyContext: "useMemo",
+        ...(m.exprAst ? { sourceAst: m.exprAst } : {}),
       });
       const mountRes = rewriteInScope(ctx, m.expr, "expr", scope, {
         mode: "mount",
@@ -659,6 +683,7 @@ export function expandComponent(
         nextPolicy: "readonly",
         nextPolicyContext: "useMemo",
         directMountLocals,
+        ...(m.exprAst ? { sourceAst: m.exprAst } : {}),
       });
 
       const depsMap = new Map<string, ColumnRef>();
@@ -704,6 +729,7 @@ export function expandComponent(
         colName,
         type: m.type!,
         sysCode: sysRes.code,
+        sysAst: sysRes.ast,
         mountCode: mountRes.code,
         deps: [...depsMap.values()],
         usesId: sysRes.usesId,
@@ -713,11 +739,18 @@ export function expandComponent(
       memoAnalyzed.set(step.index, hookStep);
       initialSeg.hookSteps.push(hookStep);
 
-      const coerced = coerceExpr(m.type!, mountRes.code);
-      addInitLine(
+      const coercedAst = coerceExprAst(m.type!, cloneAst(mountRes.ast));
+      addInitStmt(
         initialSeg,
         guard,
-        `{ const __v = ${coerced}; ${table.archVar}.cols.${colName}[__r] = __v; if (${table.archVar}.cols.${colName}__prev) ${table.archVar}.cols.${colName}__prev[__r] = __v; }`,
+        b.block([
+          b.varDecl("const", "__v", coercedAst, coercedAst.loc ?? m.loc),
+          b.exprStmt(b.assign(b.idx(b.memberChain(table.archVar, "cols", colName), "__r"), b.id("__v"))),
+          b.ifStmt(
+            b.memberChain(table.archVar, "cols", `${colName}__prev`),
+            b.exprStmt(b.assign(b.idx(b.memberChain(table.archVar, "cols", `${colName}__prev`), "__r"), b.id("__v"))),
+          ),
+        ]),
       );
     } else if (step.kind === "effect") {
       const eff = comp.effects[step.index];
@@ -851,6 +884,7 @@ export function expandComponent(
         rowVar: "__r",
         idVar: "__id",
         nextPolicy: "callback",
+        ...(eff.bodyAst ? { sourceAst: eff.bodyAst } : {}),
       });
       const mountRes = rewriteInScope(ctx, eff.body, "body", scope, {
         mode: "mount",
@@ -859,11 +893,13 @@ export function expandComponent(
         nextPolicy: "callback",
         directMountLocals,
         wrapEarlyReturn: true,
+        ...(eff.bodyAst ? { sourceAst: eff.bodyAst } : {}),
       });
       const hookStep: FlattenedHookStep = {
         kind: "effect",
         guard,
         sysCode: sysRes.code,
+        sysStmts: sysRes.stmts,
         mountCode: mountRes.code,
         deps,
         usesId: sysRes.usesId,
@@ -875,7 +911,7 @@ export function expandComponent(
       effectAnalyzed.set(step.index, hookStep);
       initialSeg.hookSteps.push(hookStep);
 
-      addInitLine(initialSeg, guard, `{ ${mountRes.code} }`);
+      addInitStmt(initialSeg, guard, b.block(cloneAst(mountRes.stmts)));
     } else if (step.kind === "resource") {
       const r = comp.resources![step.index];
       const createRes = rewriteInScope(ctx, r.createCode, r.createKind, scope, {
@@ -944,6 +980,7 @@ export function expandComponent(
         nextPolicyContext: "useResource dispose",
         forbidMutableLocalsContext: "useResource()",
         shadowNames: r.disposeParam ? new Set([r.disposeParam]) : undefined,
+        ...(r.disposeAst ? { sourceAst: r.disposeAst } : {}),
       });
 
       const fr: FlattenedResource = {
@@ -952,6 +989,7 @@ export function expandComponent(
         guard,
         ...(r.disposeParam ? { disposeParam: r.disposeParam } : {}),
         disposeCode: disposeRes.code,
+        disposeStmts: disposeRes.stmts,
         disposeUsesId: disposeRes.usesId,
       };
       table.resources.push(fr);
@@ -1010,6 +1048,7 @@ export function expandComponent(
         idVar: "__id",
         nextPolicy: "readonly",
         nextPolicyContext: "template condition",
+        ...(br.testAst ? { sourceAst: br.testAst } : {}),
       });
       const mountRes = rewriteInScope(ctx, br.testExpr, "expr", scope, {
         mode: "mount",
@@ -1018,6 +1057,7 @@ export function expandComponent(
         nextPolicy: "readonly",
         nextPolicyContext: "template condition",
         directMountLocals,
+        ...(br.testAst ? { sourceAst: br.testAst } : {}),
       });
       for (const d of sysRes.deps) tables[d.tableIdx].subscribed.add(d.colName);
 
@@ -1027,7 +1067,9 @@ export function expandComponent(
         tableIdx: table.index,
         segmentIdx: currentSeg.index,
         testSysExpr: sysRes.code,
+        testSysAst: sysRes.ast,
         testMountExpr: mountRes.code,
+        testMountAst: mountRes.ast,
         deps: sysRes.deps,
         hasAlternate: br.hasAlternate,
         ...(parentGuard ? { parentGuard } : {}),
@@ -1047,6 +1089,7 @@ export function expandComponent(
           nextPolicy: isEvent ? "callback" : "readonly",
           nextPolicyContext: isEvent ? "event handler" : "template binding",
           branchGuard: hGuard,
+          ...(p.exprAst ? { sourceAst: p.exprAst } : {}),
         });
         const mountRes = rewriteInScope(ctx, p.expr, "expr", scope, {
           mode: "mount",
@@ -1056,6 +1099,7 @@ export function expandComponent(
           nextPolicyContext: isEvent ? "event handler" : "template binding",
           branchGuard: hGuard,
           directMountLocals,
+          ...(p.exprAst ? { sourceAst: p.exprAst } : {}),
         });
         if (!isEvent) {
           for (const d of sysRes.deps) {
@@ -1066,7 +1110,9 @@ export function expandComponent(
           propName: p.propName,
           isEvent,
           sysCode: sysRes.code,
+          sysAst: sysRes.ast,
           mountCode: mountRes.code,
+          mountAst: mountRes.ast,
           deps: isEvent ? [] : sysRes.deps,
           ...(p.loc ? { loc: p.loc } : {}),
         });
@@ -1243,7 +1289,7 @@ export function expandComponent(
     getInitBucket(initialSeg, guard).splice(
       staticFlushInsertAt,
       0,
-      ...staticFlushLines,
+      ...parseJsStmts(staticFlushLines.join("\n")),
     );
   }
 

@@ -1,3 +1,4 @@
+import { parseJsStmts } from "../ast-builder.js";
 import type { CompileProgramOptions, CompileResult } from "../ir.js";
 import {
   createGenericBackend,
@@ -79,9 +80,6 @@ export function emitProgram(
     backend,
     backendCtx,
     emitter,
-    lines: emitter.buffer,
-    pushLine: (text, loc) => emitter.line(text, loc),
-    pushLines: (items, loc) => emitter.lines(items, loc),
     useTemplateFeature,
     templatePlan,
     tableHasRowSel,
@@ -92,9 +90,10 @@ export function emitProgram(
   // 0. Emit backend template declarations
   if (templatePlan.hostTemplatesByRootKey.size > 0) {
     for (const tmpl of templatePlan.hostTemplatesByRootKey.values()) {
-      ctx.lines.push(...backend.emitTemplateDecl!(backendCtx, tmpl));
+      emitter.stmts(
+        parseJsStmts(backend.emitTemplateDecl!(backendCtx, tmpl).join("\n")),
+      );
     }
-    ctx.lines.push("");
   }
 
   // 1. Columnar Tables, L1 Bitmasks & External Staging Writers

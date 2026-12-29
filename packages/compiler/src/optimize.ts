@@ -1,6 +1,6 @@
 import type { AtomicType } from "levia-js";
 import { walk } from "estree-walker";
-import { b, parseJsStmts, printExpr } from "./ast-builder.js";
+import { b, type AstNode } from "./ast-builder.js";
 import {
   collectDepMasks,
   formatColRead,
@@ -389,16 +389,24 @@ export function planSteadyGroups(
  * Extracts `__pRow` (direct parent via `__parentId`) and `__aRow_<k>` (ancestor k via `__ancId_<k>`)
  * whenever a lookup appears >= 2 times.
  */
-export function applyParentRowCSE(
+/**
+ * Pure AST CSE for direct 1-hop ancestor row lookups inside any loop body of a `<List>` child table.
+ * Extracts `__pRow` (direct parent via `__parentId`) and `__aRow_<k>` (ancestor k via `__ancId_<k>`)
+ * whenever a lookup appears >= 2 times.
+ */
+export function applyParentRowCSEAst(
   tables: readonly TableSpec[],
   table: TableSpec,
-  bodyLines: string[],
-  decls: string[],
-  insertIndent: string,
-): string[] {
-  if (!table.isLoop || table.parentTableIdx === undefined) return bodyLines;
+  bodyStmts: AstNode[],
+  declStmts: AstNode[],
+): AstNode[] {
+  if (!table.isLoop || table.parentTableIdx === undefined) return bodyStmts;
+  if (bodyStmts.length !== 1 || bodyStmts[0].type !== "ForStatement") {
+    return bodyStmts;
+  }
+  const forBody = bodyStmts[0].body;
+  if (!forBody || forBody.type !== "BlockStatement") return bodyStmts;
 
-  const declStmts = parseJsStmts(decls.join("\n"));
   const idToRowVarByArch = new Map<string, string>();
   const selfColVarByName = new Map<string, string>();
   for (const st of declStmts) {
@@ -433,7 +441,7 @@ export function applyParentRowCSE(
   const candidates: Array<{ ancIdx: number; fkCol: string; rowVarName: string }> = [
     { ancIdx: table.parentTableIdx, fkCol: "__parentId", rowVarName: "__pRow" },
   ];
-  for (const ancIdx of [...table.ancestorIdCols].sort((a, b) => a - b)) {
+  for (const ancIdx of [...table.ancestorIdCols].sort((a, c) => a - c)) {
     candidates.push({
       ancIdx,
       fkCol: `__ancId_${ancIdx}`,
@@ -441,14 +449,7 @@ export function applyParentRowCSE(
     });
   }
 
-  const stmts = parseJsStmts(bodyLines.join("\n"));
-  if (stmts.length !== 1 || stmts[0].type !== "ForStatement") {
-    return bodyLines;
-  }
-  const forBody = stmts[0].body;
-  if (!forBody || forBody.type !== "BlockStatement") return bodyLines;
-
-  const insertedDeclNodes: any[] = [];
+  const insertedDeclNodes: AstNode[] = [];
   for (const { ancIdx, fkCol, rowVarName } of candidates) {
     const ancTable = tables[ancIdx];
     const pIdToRowVar = idToRowVarByArch.get(ancTable.archVar);
@@ -495,10 +496,9 @@ export function applyParentRowCSE(
     );
   }
 
-  if (insertedDeclNodes.length === 0) return bodyLines;
+  if (insertedDeclNodes.length === 0) return bodyStmts;
 
-  // Insert right after `const __r = __dRows[__di]` / `const __st = ...` / leading `if (...) continue;` guards
-  const bodyArr: any[] = forBody.body;
+  const bodyArr: AstNode[] = forBody.body;
   let insertAt = 0;
   for (let i = 0; i < bodyArr.length; i++) {
     const s = bodyArr[i];
@@ -524,39 +524,31 @@ export function applyParentRowCSE(
     break;
   }
   bodyArr.splice(insertAt, 0, ...insertedDeclNodes);
-
-  const baseIndent = insertIndent.length >= 2 ? insertIndent.slice(0, -2) : "";
-  return printExpr(stmts[0])
-    .split("\n")
-    .map((l) => `${baseIndent}${l}`);
+  return bodyStmts;
 }
 
 /**
- * Zero-hop Singleton Root Fast Path:
+ * Pure AST Zero-hop Singleton Root Fast Path:
  * When a steady-state child loop reads from the root table (`tables[0]`), guard with
  * `if (Root_Table.count === 1)`: replace root row lookups with constant `0`, hoist
  * read-only root column loads (`const __r0_i = __lK[0]`) outside the `for` loop, and
  * hoist a top-level loop-invariant `if (...)` guard outside the `for` loop.
- * Falls back to the O(1) 1-hop `__parentId`/`__ancId_0` loop if `Root_Table.count !== 1`.
  */
-export function applySingletonRootFastPath(
+export function applySingletonRootFastPathAst(
   tables: readonly TableSpec[],
   table: TableSpec,
-  decls: string[],
-  bodyLines: string[],
-  indent: string,
-): string[] {
+  declStmts: AstNode[],
+  bodyStmts: AstNode[],
+): AstNode[] {
   const rootTable = tables[0];
-  if (!table.isLoop || !rootTable || rootTable.isLoop) return bodyLines;
+  if (!table.isLoop || !rootTable || rootTable.isLoop) return bodyStmts;
 
   const isDirectRoot = table.parentTableIdx === 0;
-  if (!isDirectRoot && !table.ancestorIdCols.has(0)) return bodyLines;
+  if (!isDirectRoot && !table.ancestorIdCols.has(0)) return bodyStmts;
 
   const rootFkCol = isDirectRoot ? "__parentId" : "__ancId_0";
   const rootRowVar = isDirectRoot ? "__pRow" : "__aRow_0";
 
-  // Parse hoisted decls to extract variable bindings cleanly via AST (zero regex)
-  const declStmts = parseJsStmts(decls.join("\n"));
   let rootIdToRowVar: string | null = null;
   let rootFkColVar: string | null = null;
   const rootColVars: string[] = [];
@@ -596,10 +588,9 @@ export function applySingletonRootFastPath(
       }
     }
   }
-  if (!rootIdToRowVar || !rootFkColVar) return bodyLines;
+  if (!rootIdToRowVar || !rootFkColVar) return bodyStmts;
 
-  // Parse bodyLines into AST and transform root lookups -> 0
-  const fastStmts = parseJsStmts(bodyLines.join("\n"));
+  const fastStmts: AstNode[] = structuredClone(bodyStmts);
   let usesRoot = false;
 
   const isInlineRootLookup = (node: any): boolean =>
@@ -617,7 +608,6 @@ export function applySingletonRootFastPath(
   for (let i = 0; i < fastStmts.length; i++) {
     fastStmts[i] = walk(fastStmts[i] as any, {
       enter(node: any, parent: any) {
-        // Remove `const <rootRowVar> = rootIdToRowVar[rootFkColVar[__r]];`
         if (
           node.type === "VariableDeclaration" &&
           node.declarations?.length === 1 &&
@@ -645,11 +635,10 @@ export function applySingletonRootFastPath(
           this.skip();
         }
       },
-    }) as any;
+    }) as AstNode;
   }
-  if (!usesRoot) return bodyLines;
+  if (!usesRoot) return bodyStmts;
 
-  // Hoist read-only root column loads `colVar[0]` outside the loop via AST
   const isColZeroAccess = (node: any, colVar: string): boolean =>
     node?.type === "MemberExpression" &&
     node.computed &&
@@ -658,7 +647,7 @@ export function applySingletonRootFastPath(
     node.property?.type === "Literal" &&
     node.property.value === 0;
 
-  const fastPreLoop: string[] = [];
+  const fastPreLoop: AstNode[] = [];
   let r0Seq = 0;
   for (const colVar of rootColVars) {
     let readCount = 0;
@@ -680,7 +669,7 @@ export function applySingletonRootFastPath(
     }
     if (readCount === 0 || mutated) continue;
     const scalarVar = `__r0_${r0Seq++}`;
-    fastPreLoop.push(`${indent}  const ${scalarVar} = ${colVar}[0];`);
+    fastPreLoop.push(b.varDecl("const", scalarVar, b.idx(b.id(colVar), 0)));
     for (let i = 0; i < fastStmts.length; i++) {
       fastStmts[i] = walk(fastStmts[i] as any, {
         enter(node: any) {
@@ -689,11 +678,10 @@ export function applySingletonRootFastPath(
             this.skip();
           }
         },
-      }) as any;
+      }) as AstNode;
     }
   }
 
-  // Hoist a single top-level loop-invariant `if (<cond>) { ... }` guard outside the `for` loop via AST
   if (
     fastStmts.length === 1 &&
     fastStmts[0].type === "ForStatement" &&
@@ -734,18 +722,11 @@ export function applySingletonRootFastPath(
     }
   }
 
-  const fastBody = fastStmts
-    .map((s) => printExpr(s))
-    .join("\n")
-    .split("\n")
-    .map((l) => `${indent}  ${l}`);
-
-  const out: string[] = [];
-  out.push(`${indent}if (${rootTable.archVar}.count === 1) {`);
-  for (const l of fastPreLoop) out.push(l);
-  for (const l of fastBody) out.push(`  ${l}`);
-  out.push(`${indent}} else {`);
-  for (const l of bodyLines) out.push(`  ${l}`);
-  out.push(`${indent}}`);
-  return out;
+  return [
+    b.ifStmt(
+      b.binary("===", b.memberChain(rootTable.archVar, "count"), b.lit(1)),
+      [...fastPreLoop, ...fastStmts],
+      bodyStmts,
+    ),
+  ];
 }

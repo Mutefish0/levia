@@ -1,6 +1,13 @@
 import type { AtomicType } from "levia-js";
 import { isAtomicExpression, parseTsxModule } from "./ast.js";
-import { LineIndex, type SourceLoc } from "./ast-builder.js";
+import {
+  attachSourceLocs,
+  b,
+  LineIndex,
+  stripTsFromAst,
+  type AstNode,
+  type SourceLoc,
+} from "./ast-builder.js";
 import type {
   AtomicDeclIR,
   ChildComponentIR,
@@ -142,7 +149,10 @@ function cleanJsxText(raw: string): string {
 }
 
 function formatTextPartsExpr(
-  parts: Array<{ kind: "text"; value: string } | { kind: "expr"; code: string }>,
+  parts: Array<
+    | { kind: "text"; value: string }
+    | { kind: "expr"; code: string; ast?: AstNode }
+  >,
 ): string {
   if (parts.length === 1) {
     const p = parts[0];
@@ -157,6 +167,26 @@ function formatTextPartsExpr(
           : `(${p.code})`,
     )
     .join(" + ");
+}
+
+function formatTextPartsAst(
+  parts: Array<
+    | { kind: "text"; value: string }
+    | { kind: "expr"; code: string; ast?: AstNode }
+  >,
+): AstNode | undefined {
+  if (parts.length === 0) return undefined;
+  const nodes: AstNode[] = [];
+  for (const p of parts) {
+    if (p.kind === "text") {
+      nodes.push(b.lit(p.value));
+    } else if (p.ast) {
+      nodes.push(p.ast);
+    } else {
+      return undefined;
+    }
+  }
+  return b.foldBinary("+", nodes);
 }
 
 function extractGenericAtomicType(
@@ -479,6 +509,22 @@ function extractFunctionExpr(fnNode: any, source: string): string {
   return `(() => ${slice(source, body)})()`;
 }
 
+function extractFunctionExprAst(fnNode: any): AstNode {
+  const unwrapped = unwrapParens(fnNode);
+  const body = unwrapped.body;
+  if (body.type !== "BlockStatement") {
+    return stripTsFromAst(body);
+  }
+  if (
+    body.body.length === 1 &&
+    body.body[0].type === "ReturnStatement" &&
+    body.body[0].argument
+  ) {
+    return stripTsFromAst(body.body[0].argument);
+  }
+  return b.call(b.arrow([], stripTsFromAst(body), unwrapped.loc), [], unwrapped.loc);
+}
+
 function extractCallbackBody(
   fnNode: any,
   source: string,
@@ -498,6 +544,16 @@ function extractCallbackBody(
     return source.slice(body.start + 1, body.end - 1).trim();
   }
   return `${slice(source, body)};`;
+}
+
+function extractCallbackBodyAst(fnNode: any): AstNode {
+  const unwrapped = unwrapParens(fnNode);
+  const body = unwrapped.body;
+  if (body.type === "BlockStatement") {
+    return stripTsFromAst(body);
+  }
+  const expr = stripTsFromAst(body);
+  return b.block([b.exprStmt(expr, expr.loc)], expr.loc);
 }
 
 function extractResourceDecl(
@@ -527,10 +583,15 @@ function extractResourceDecl(
     createKind === "body"
       ? source.slice(createArg.body.start + 1, createArg.body.end - 1).trim()
       : slice(source, createArg.body);
+  const createAst: AstNode =
+    createKind === "body"
+      ? stripTsFromAst(createArg.body)
+      : stripTsFromAst(createArg.body);
 
   const disposeArg = unwrapParens(args[1]);
   let disposeParam: string | undefined;
   let disposeBody: string;
+  let disposeAst: AstNode;
   if (
     disposeArg?.type === "ArrowFunctionExpression" ||
     disposeArg?.type === "FunctionExpression"
@@ -553,17 +614,26 @@ function extractResourceDecl(
       disposeArg.body.type === "BlockStatement"
         ? source.slice(disposeArg.body.start + 1, disposeArg.body.end - 1).trim()
         : `${slice(source, disposeArg.body)};`;
+    disposeAst =
+      disposeArg.body.type === "BlockStatement"
+        ? stripTsFromAst(disposeArg.body)
+        : b.block([b.exprStmt(stripTsFromAst(disposeArg.body), disposeArg.body.loc)], disposeArg.body.loc);
   } else {
     disposeParam = "__res";
     disposeBody = `(${slice(source, disposeArg)})(__res);`;
+    disposeAst = b.block([
+      b.exprStmt(b.call(stripTsFromAst(disposeArg), [b.id("__res")], disposeArg.loc), disposeArg.loc),
+    ], disposeArg.loc);
   }
 
   return {
     ...(name ? { name } : {}),
     createKind,
     createCode,
+    createAst,
     ...(disposeParam ? { disposeParam } : {}),
     disposeBody,
+    disposeAst,
   };
 }
 
@@ -847,6 +917,14 @@ function extractJsxPropValue(attr: any, source: string): string {
   );
 }
 
+function extractJsxPropValueAst(attr: any): AstNode {
+  if (!attr.value) return b.lit(true, attr.loc);
+  if (attr.value.type === "Literal") {
+    return b.lit(attr.value.value, attr.value.loc);
+  }
+  return stripTsFromAst(attr.value.expression);
+}
+
 interface RenderCollector {
   hosts: HostNodeIR[];
   children: ChildComponentIR[];
@@ -936,7 +1014,14 @@ function collectJsxNode(
       id: `host${hostIdx}`,
       tag: "#text",
       ...(parentHostId ? { parentHostId } : {}),
-      props: [{ propName: "textContent", expr: slice(source, inner) }],
+      props: [
+        {
+          propName: "textContent",
+          expr: slice(source, inner),
+          exprAst: stripTsFromAst(inner),
+          ...(inner.loc ? { loc: inner.loc } : {}),
+        },
+      ],
       ...(guard ? { guard } : {}),
     });
     out.templateOrder.push({ kind: "host", index: hostIdx });
@@ -1017,6 +1102,7 @@ function collectJsxNode(
       out.branches.push({
         id: branchId,
         testExpr: slice(source, whenAttr.value.expression),
+        testAst: stripTsFromAst(whenAttr.value.expression),
         hasAlternate: Boolean(elseNode),
         ...(guard ? { parentGuard: guard } : {}),
       });
@@ -1105,6 +1191,7 @@ function collectJsxNode(
         branches: [],
         loops: [],
         templateOrder: [],
+        lineIndex: out.lineIndex,
       };
       const loopId = `List${out.loops.length}`;
       collectJsxNode(bodyJsx, source, `${scopeName}.${loopId}`, loopCollector);
@@ -1166,6 +1253,7 @@ function collectJsxNode(
         props.push({
           propName,
           expr,
+          exprAst: extractJsxPropValueAst(attr),
           ...(isEv ? { isEvent: true } : {}),
           ...(propLoc ? { loc: propLoc } : {}),
         });
@@ -1173,7 +1261,8 @@ function collectJsxNode(
       // Fast path: if all non-empty children are pure text / scalar expressions (no elements/components),
       // fold them directly into a single `textContent` prop with zero extra #text host nodes.
       const textParts: Array<
-        { kind: "text"; value: string } | { kind: "expr"; code: string }
+        | { kind: "text"; value: string }
+        | { kind: "expr"; code: string; ast?: AstNode }
       > = [];
       let firstTextExprLoc: SourceLoc | undefined;
       let allTextOrScalar = true;
@@ -1207,7 +1296,11 @@ function collectJsxNode(
           ) {
             firstTextExprLoc = out.lineIndex.locFor(inner.start, inner.end);
           }
-          textParts.push({ kind: "expr", code: slice(source, inner) });
+          textParts.push({
+            kind: "expr",
+            code: slice(source, inner),
+            ast: stripTsFromAst(inner),
+          });
           continue;
         }
         allTextOrScalar = false;
@@ -1220,9 +1313,11 @@ function collectJsxNode(
             `[Levia] <${tagName}> cannot specify both "textContent" prop and text children in "${scopeName}".`,
           );
         }
+        const textAst = formatTextPartsAst(textParts);
         props.push({
           propName: "textContent",
           expr: formatTextPartsExpr(textParts),
+          ...(textAst ? { exprAst: textAst } : {}),
           ...(firstTextExprLoc ? { loc: firstTextExprLoc } : {}),
         });
       }
@@ -1422,6 +1517,7 @@ function parseComponentFunction(
                 ...(setterName ? { setterName } : {}),
                 type: scalarType,
                 initExpr: slice(source, initExpr.arguments[0]),
+                initAst: stripTsFromAst(initExpr.arguments[0]),
                 loc: locOf(initExpr),
               });
             } else {
@@ -1447,6 +1543,7 @@ function parseComponentFunction(
                 ...(setterName ? { setterName } : {}),
                 fields,
                 initExpr: slice(source, initExpr.arguments[0]),
+                initAst: stripTsFromAst(initExpr.arguments[0]),
                 loc: locOf(initExpr),
               });
               allowedMemberObjects.add(elems[0].name);
@@ -1482,6 +1579,7 @@ function parseComponentFunction(
                 name: decl.id.name,
                 type: scalarType,
                 expr: extractFunctionExpr(initExpr.arguments[0], source),
+                exprAst: extractFunctionExprAst(initExpr.arguments[0]),
                 deps: [],
                 loc: memoLoc,
               });
@@ -1506,6 +1604,7 @@ function parseComponentFunction(
                 name: decl.id.name,
                 fields,
                 expr: extractFunctionExpr(initExpr.arguments[0], source),
+                exprAst: extractFunctionExprAst(initExpr.arguments[0]),
                 deps: [],
                 loc: memoLoc,
               });
@@ -1629,6 +1728,7 @@ function parseComponentFunction(
           init.push({ kind: "effect", index: effects.length });
           effects.push({
             body: extractCallbackBody(expr.arguments[0], source, "useEffect()"),
+            bodyAst: extractCallbackBodyAst(expr.arguments[0]),
             deps,
             loc: getCallbackInnerLoc(expr.arguments[0], lineIndex) ?? locOf(expr),
           });
@@ -1678,6 +1778,7 @@ function parseComponentFunction(
   const ir: ComponentIR = {
     name: componentName,
     loc: locOf(fnNode),
+    returnLoc: locOf(lastStmt),
     ...(propsParam ? { propsParam } : {}),
     ...(propsDestructured ? { propsDestructured } : {}),
     ...(propTypes && Object.keys(propTypes).length > 0 ? { propTypes } : {}),
@@ -1772,6 +1873,7 @@ export function parseModule(source: string, filename: string): ParsedModule {
   }
 
   const program = parseTsxModule(source, filename);
+  attachSourceLocs(program, new LineIndex(source));
   const types = new Map<string, any>();
   const contexts: ContextDeclIR[] = [];
   const moduleContexts = new Map<string, ContextDeclIR>();

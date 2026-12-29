@@ -1,12 +1,20 @@
+import { walk } from "estree-walker";
+import {
+  b,
+  cloneAst,
+  parseJsExpr,
+  parseJsStmts,
+  type AstNode,
+} from "../ast-builder.js";
 import {
   branchGenCol,
   coerceExpr,
+  coerceExprAst,
   collectDepMasks,
-  hoistLoopAccesses,
+  hoistLoopAccessesAst,
   isExactInequalitySafe,
   sameMaskMap,
   type ColumnRef,
-  type DepMaskEntry,
   type FlattenedHookStep,
   type FlattenedResource,
   type SteadyGroup,
@@ -14,22 +22,43 @@ import {
   type SystemSegment,
 } from "../plan.js";
 import {
-  applyParentRowCSE,
-  applySingletonRootFastPath,
+  applyParentRowCSEAst,
+  applySingletonRootFastPathAst,
   collectTransitiveBranchDepMasks,
   planSteadyGroups,
 } from "../optimize.js";
 import type { EmitContext } from "./types.js";
 import {
-  emitAncestorIdCopies,
-  emitCommittedDiff,
-  emitCommittedWrite,
-  emitDepDiff,
-  emitGuardCondition,
-  emitHostCreate,
+  emitAncestorIdCopiesAst,
+  emitDepDiffAst,
+  emitGuardConditionAst,
+  stampLocTree,
 } from "./helpers.js";
 
 const SPARSE_OP_GROUP_THRESHOLD = 12;
+
+function stmtsUseId(stmts: readonly AstNode[]): boolean {
+  let found = false;
+  for (const st of stmts) {
+    if (found) break;
+    walk(st as any, {
+      enter(node: any) {
+        if (found) {
+          this.skip();
+          return;
+        }
+        if (
+          node.type === "Identifier" &&
+          (node.name === "__id" || node.name === "__myGen")
+        ) {
+          found = true;
+          this.skip();
+        }
+      },
+    });
+  }
+  return found;
+}
 
 export function emitOperators(ctx: EmitContext): void {
   const {
@@ -37,17 +66,13 @@ export function emitOperators(ctx: EmitContext): void {
     segments,
     tableDirtyWords,
     tableDirtyWordPropCount,
-    tableDirtyWordHostCount,
     segHasDynamicHostProps,
-    tableHasGuardedHosts,
-    segHasGuardedResources,
     tableColBits,
-    tableMaskWordCounts,
   } = ctx.optimized;
-  const { lines, useTemplateFeature, tableHasRowSel, segHasSinkSel, disposeNames } = ctx;
+  const { emitter, useTemplateFeature, tableHasRowSel, segHasSinkSel, disposeNames } = ctx;
   const { hostHasTableCol, hostTemplateMemberToRootKey } = ctx.templatePlan;
 
-  // 4. Stage 3: defineOperator (one per segment in fixed BFS order, with L1 O(1) skip guard!)
+  // 4. Stage 3: defineOperator (one per segment in fixed BFS order) via ESTree AST
   for (const seg of segments) {
     const t = tables[seg.tableIdx];
     const isFirstSegOfTable = t.segmentIndices[0] === seg.index;
@@ -56,13 +81,12 @@ export function emitOperators(ctx: EmitContext): void {
     const dName = `__dispose_op_${seg.index}`;
     disposeNames.push(dName);
 
-    // Collect all reactive column dependencies of this operator for L1 skip guard
     const opAllDeps: ColumnRef[] = [];
     for (const step of seg.hookSteps) {
       for (const d of step.deps) opAllDeps.push(d);
     }
     for (const bid of seg.branchIds) {
-      const br = t.branches.find((b) => b.id === bid)!;
+      const br = t.branches.find((x) => x.id === bid)!;
       for (const d of br.deps) opAllDeps.push(d);
     }
     for (const h of seg.hosts) {
@@ -74,7 +98,6 @@ export function emitOperators(ctx: EmitContext): void {
     }
     const opDepMasks = collectDepMasks(opAllDeps, tableColBits);
 
-    // Collect inline staging mask words written in this segment & subscribed view mask words
     const inlineStagedWords = new Set<number>();
     for (const step of seg.hookSteps) {
       if (step.inlineStagedWords) {
@@ -99,96 +122,298 @@ export function emitOperators(ctx: EmitContext): void {
         }
       }
     }
-    // Ensure any self-table word updated by view memos is available in local __dm vars
     const localDeltaKeys = new Map<string, { tableIdx: number; wordIdx: number }>();
     for (const m of opDepMasks.values()) {
-      localDeltaKeys.set(`${m.tableIdx}:${m.wordIdx}`, { tableIdx: m.tableIdx, wordIdx: m.wordIdx });
+      localDeltaKeys.set(`${m.tableIdx}:${m.wordIdx}`, {
+        tableIdx: m.tableIdx,
+        wordIdx: m.wordIdx,
+      });
     }
     for (const w of viewMaskWords) {
       localDeltaKeys.set(`${t.index}:${w}`, { tableIdx: t.index, wordIdx: w });
     }
 
-    lines.push(`const ${dName} = defineOperator(() => {`);
-    // If this is the first segment of a <For> guarded by an <If> branch,
-    // sync branch exit (cascade unmount) and branch re-enter (remount list items)
+    const opBody: AstNode[] = [];
+
+    // Sync branch exit (cascade unmount) and branch re-enter (remount list items)
     if (t.isLoop && isFirstSegOfTable && t.loopGuard && t.listOwnerTableIdx !== undefined) {
       const ownerTable = tables[t.listOwnerTableIdx];
       const brId = t.loopGuard.branchId;
       const st = t.loopGuard.state;
-      lines.push(`  for (let __pr = 0; __pr < ${ownerTable.archVar}.count; __pr++) {`);
-      lines.push(`    const __pid = ${ownerTable.archVar}.rowToId[__pr];`);
-      lines.push(`    const __prevBr = ${ownerTable.archVar}.cols.${brId}__prev[__pr];`);
-      lines.push(`    const __curBr = ${ownerTable.archVar}.cols.${brId}[__pr];`);
-      lines.push(`    if (__prevBr === ${st} && __curBr !== ${st}) {`);
-      lines.push(`      for (let __cr = 0; __cr < ${t.archVar}.count; __cr++) {`);
-      lines.push(`        if (${t.archVar}.cols.__parentId[__cr] === __pid) { ${t.archVar}.cols.__state[__cr] = 3; ${t.name}_hasLifecycle = true; }`);
-      lines.push(`      }`);
-      lines.push(`    } else if (__prevBr !== ${st} && __curBr === ${st}) {`);
-      lines.push(`      const __lst = ${ownerTable.archVar}.cols.${t.listColName}[__pr];`);
-      lines.push(`      if (__lst) {`);
-      lines.push(`        for (const __item of __lst) {`);
-      lines.push(`          const __existEid = ${t.name}_itemToEntity.get(__item.id);`);
-      lines.push(`          if (__existEid !== undefined && ${t.archVar}.alive[__existEid] !== 0 && ${t.archVar}.cols.__state[${t.archVar}.idToRow[__existEid]] !== 3) continue;`);
-      lines.push(`          const __eid = ${t.archVar}.alloc();`);
-      lines.push(`          const __cr = ${t.archVar}.idToRow[__eid];`);
-      lines.push(`          ${t.name}_itemToEntity.set(__item.id, __eid);`);
-      lines.push(`          ${t.archVar}.cols.__parentId[__cr] = __pid;`);
-      for (const copyLine of emitAncestorIdCopies(ctx, t, ownerTable, "__cr", "__pr", "          ")) {
-        lines.push(copyLine);
-      }
-      lines.push(`          ${t.archVar}.cols.__listItemId[__cr] = __item.id;`);
+      const itemBody: AstNode[] = [
+        b.varDecl(
+          "const",
+          "__existEid",
+          b.call(b.memberChain(`${t.name}_itemToEntity`, "get"), [
+            b.memberChain("__item", "id"),
+          ]),
+        ),
+        b.ifStmt(
+          b.foldLogical("&&", [
+            b.binary("!==", b.id("__existEid"), b.id("undefined")),
+            b.binary("!==", b.idx(b.memberChain(t.archVar, "alive"), "__existEid"), b.lit(0)),
+            b.binary(
+              "!==",
+              b.idx(
+                b.memberChain(t.archVar, "cols", "__state"),
+                b.idx(b.memberChain(t.archVar, "idToRow"), "__existEid"),
+              ),
+              b.lit(3),
+            ),
+          ]),
+          b.cont(),
+        ),
+        b.varDecl("const", "__eid", b.call(b.memberChain(t.archVar, "alloc"))),
+        b.varDecl("const", "__cr", b.idx(b.memberChain(t.archVar, "idToRow"), "__eid")),
+        b.exprStmt(
+          b.call(b.memberChain(`${t.name}_itemToEntity`, "set"), [
+            b.memberChain("__item", "id"),
+            b.id("__eid"),
+          ]),
+        ),
+        b.exprStmt(
+          b.assign(b.idx(b.memberChain(t.archVar, "cols", "__parentId"), "__cr"), b.id("__pid")),
+        ),
+        ...emitAncestorIdCopiesAst(t, ownerTable, "__cr", "__pr"),
+        b.exprStmt(
+          b.assign(
+            b.idx(b.memberChain(t.archVar, "cols", "__listItemId"), "__cr"),
+            b.memberChain("__item", "id"),
+          ),
+        ),
+      ];
       for (const f of t.itemFields ?? []) {
-        const coerced = coerceExpr(f.type, `__item.${f.name}`);
-        lines.push(`          ${t.archVar}.cols.__item_${f.name}[__cr] = ${coerced};`);
+        itemBody.push(
+          b.exprStmt(
+            b.assign(
+              b.idx(b.memberChain(t.archVar, "cols", `__item_${f.name}`), "__cr"),
+              parseJsExpr(coerceExpr(f.type, `__item.${f.name}`)),
+            ),
+          ),
+        );
       }
-      const tDirtyWords = tableDirtyWords.get(t.index) ?? 0;
-      for (let w = 0; w < tDirtyWords; w++) {
-        lines.push(`          ${t.archVar}.cols.__hostDirty${w}[__cr] = 0;`);
+      for (let w = 0; w < (tableDirtyWords.get(t.index) ?? 0); w++) {
+        itemBody.push(
+          b.exprStmt(
+            b.assign(b.idx(b.memberChain(t.archVar, "cols", `__hostDirty${w}`), "__cr"), b.lit(0)),
+          ),
+        );
       }
-      lines.push(`          ${t.archVar}.cols.__state[__cr] = 1;`);
-      lines.push(`          ${t.name}_hasLifecycle = true;`);
-      lines.push(`        }`);
-      lines.push(`      }`);
-      lines.push(`    }`);
-      lines.push(`  }`);
+      itemBody.push(
+        b.exprStmt(b.assign(b.idx(b.memberChain(t.archVar, "cols", "__state"), "__cr"), b.lit(1))),
+        b.exprStmt(b.assign(b.id(`${t.name}_hasLifecycle`), b.lit(true))),
+      );
+
+      opBody.push(
+        b.forRange("__pr", b.memberChain(ownerTable.archVar, "count"), [
+          b.varDecl("const", "__pid", b.idx(b.memberChain(ownerTable.archVar, "rowToId"), "__pr")),
+          b.varDecl(
+            "const",
+            "__prevBr",
+            b.idx(b.memberChain(ownerTable.archVar, "cols", `${brId}__prev`), "__pr"),
+          ),
+          b.varDecl(
+            "const",
+            "__curBr",
+            b.idx(b.memberChain(ownerTable.archVar, "cols", brId), "__pr"),
+          ),
+          b.ifStmt(
+            b.logical(
+              "&&",
+              b.binary("===", b.id("__prevBr"), b.lit(st)),
+              b.binary("!==", b.id("__curBr"), b.lit(st)),
+            ),
+            [
+              b.forRange("__cr", b.memberChain(t.archVar, "count"), [
+                b.ifStmt(
+                  b.binary(
+                    "===",
+                    b.idx(b.memberChain(t.archVar, "cols", "__parentId"), "__cr"),
+                    b.id("__pid"),
+                  ),
+                  [
+                    b.exprStmt(
+                      b.assign(
+                        b.idx(b.memberChain(t.archVar, "cols", "__state"), "__cr"),
+                        b.lit(3),
+                      ),
+                    ),
+                    b.exprStmt(b.assign(b.id(`${t.name}_hasLifecycle`), b.lit(true))),
+                  ],
+                ),
+              ]),
+            ],
+            b.ifStmt(
+              b.logical(
+                "&&",
+                b.binary("!==", b.id("__prevBr"), b.lit(st)),
+                b.binary("===", b.id("__curBr"), b.lit(st)),
+              ),
+              [
+                b.varDecl(
+                  "const",
+                  "__lst",
+                  b.idx(b.memberChain(ownerTable.archVar, "cols", t.listColName!), "__pr"),
+                ),
+                b.ifStmt(b.id("__lst"), [b.forOf("__item", b.id("__lst"), itemBody)]),
+              ],
+            ),
+          ),
+        ]),
+      );
     }
-    lines.push(`  const count = ${t.archVar}.count;`);
-    lines.push(`  if (count === 0) return;`);
-    // L1 O(1) Operator Skip Guard: skip entire table scan when no lifecycle & no subscribed column changed!
+
+    opBody.push(
+      b.varDecl("const", "count", b.memberChain(t.archVar, "count")),
+      b.ifStmt(b.binary("===", b.id("count"), b.lit(0)), b.ret()),
+    );
+
     if (opDepMasks.size === 0) {
-      lines.push(`  if (!${t.name}_hasLifecycle) return;`);
+      opBody.push(b.ifStmt(b.unary("!", b.id(`${t.name}_hasLifecycle`)), b.ret()));
     } else {
-      const skipChecks = [...opDepMasks.values()]
-        .map((m) => `(${tables[m.tableIdx].name}_deltaColMask${m.wordIdx} & ${m.mask}) === 0`)
-        .join(" && ");
-      lines.push(`  if (!${t.name}_hasLifecycle && ${skipChecks}) return;`);
+      const skipNodes: AstNode[] = [
+        b.unary("!", b.id(`${t.name}_hasLifecycle`)),
+        ...[...opDepMasks.values()].map((m) =>
+          b.binary(
+            "===",
+            b.binary("&", b.id(`${tables[m.tableIdx].name}_deltaColMask${m.wordIdx}`), b.lit(m.mask)),
+            b.lit(0),
+          ),
+        ),
+      ];
+      opBody.push(b.ifStmt(b.foldLogical("&&", skipNodes), b.ret()));
     }
 
     const segTracksHostDirty = Boolean(segHasDynamicHostProps.get(seg.index));
 
-    const applyCSE = (bodyLines: string[], decls: string[], insertIndent: string): string[] =>
-      applyParentRowCSE(tables, t, bodyLines, decls, insertIndent);
+    // Helper: emit memo column evaluation statements (both scalar and 1-level record)
+    const emitMemoStepAst = (
+      hs: FlattenedHookStep,
+      sIdx: number | null,
+      shouldUpdateDm: (wordIdx: number) => boolean,
+    ): AstNode[] => {
+      const out: AstNode[] = [];
+      const suffix = sIdx !== null ? String(sIdx) : "";
+      if (hs.recordFields) {
+        const isLiteralFast = hs.recordFields.every((rf) => rf.sysFieldExpr !== undefined);
+        const recVar = `__recM${suffix}`;
+        if (!isLiteralFast) {
+          const exprNode = hs.sysAst
+            ? cloneAst(hs.sysAst)
+            : stampLocTree(parseJsExpr(hs.sysCode), hs.loc);
+          out.push(b.varDecl("const", recVar, exprNode, exprNode.loc ?? hs.loc));
+        }
+        for (let fIdx = 0; fIdx < hs.recordFields.length; fIdx++) {
+          const rf = hs.recordFields[fIdx];
+          const coercedNode = isLiteralFast
+            ? rf.sysFieldAst
+              ? coerceExprAst(rf.type, cloneAst(rf.sysFieldAst))
+              : stampLocTree(parseJsExpr(coerceExpr(rf.type, rf.sysFieldExpr!)), hs.loc)
+            : coerceExprAst(rf.type, b.member(b.id(recVar), rf.fieldName));
+          if (t.subscribed.has(rf.colName)) {
+            const bit = tableColBits.get(t.index)!.get(rf.colName)!;
+            const pVar = `__prevM${suffix}_${fIdx}`;
+            const nVar = `__nextM${suffix}_${fIdx}`;
+            const valDiff = isExactInequalitySafe(rf.type)
+              ? b.binary("!==", b.id(pVar), b.id(nVar))
+              : b.unary("!", b.call(b.memberChain("Object", "is"), [b.id(pVar), b.id(nVar)]));
+            const changeBody: AstNode[] = [
+              b.exprStmt(
+                b.assign(b.idx(b.memberChain(t.archVar, "cols", `${rf.colName}__prev`), "__r"), b.id(pVar)),
+              ),
+              b.exprStmt(
+                b.assign(b.idx(b.memberChain(t.archVar, "cols", rf.colName), "__r"), b.id(nVar)),
+              ),
+              b.exprStmt(b.assign(b.id(`__vm${bit.wordIdx}`), b.lit(bit.bitMask), "|=")),
+            ];
+            if (shouldUpdateDm(bit.wordIdx)) {
+              changeBody.push(
+                b.exprStmt(
+                  b.assign(b.id(`__dm_${t.index}_${bit.wordIdx}`), b.lit(bit.bitMask), "|="),
+                ),
+              );
+            }
+            out.push(
+              b.varDecl("const", pVar, b.idx(b.memberChain(t.archVar, "cols", rf.colName), "__r")),
+              b.varDecl("const", nVar, coercedNode),
+              b.ifStmt(valDiff, changeBody),
+            );
+          } else {
+            out.push(
+              b.exprStmt(
+                b.assign(b.idx(b.memberChain(t.archVar, "cols", rf.colName), "__r"), coercedNode),
+                hs.loc,
+              ),
+            );
+          }
+        }
+      } else {
+        const coercedNode = hs.sysAst
+          ? coerceExprAst(hs.type!, cloneAst(hs.sysAst))
+          : stampLocTree(parseJsExpr(coerceExpr(hs.type!, hs.sysCode)), hs.loc);
+        if (t.subscribed.has(hs.colName!)) {
+          const bit = tableColBits.get(t.index)!.get(hs.colName!)!;
+          const pVar = `__prevM${suffix}`;
+          const nVar = `__nextM${suffix}`;
+          const valDiff = isExactInequalitySafe(hs.type!)
+            ? b.binary("!==", b.id(pVar), b.id(nVar))
+            : b.unary("!", b.call(b.memberChain("Object", "is"), [b.id(pVar), b.id(nVar)]));
+          const changeBody: AstNode[] = [
+            b.exprStmt(
+              b.assign(b.idx(b.memberChain(t.archVar, "cols", `${hs.colName}__prev`), "__r"), b.id(pVar)),
+            ),
+            b.exprStmt(
+              b.assign(b.idx(b.memberChain(t.archVar, "cols", hs.colName!), "__r"), b.id(nVar)),
+            ),
+            b.exprStmt(b.assign(b.id(`__vm${bit.wordIdx}`), b.lit(bit.bitMask), "|=")),
+          ];
+          if (shouldUpdateDm(bit.wordIdx)) {
+            changeBody.push(
+              b.exprStmt(
+                b.assign(b.id(`__dm_${t.index}_${bit.wordIdx}`), b.lit(bit.bitMask), "|="),
+              ),
+            );
+          }
+          out.push(
+            b.varDecl("const", pVar, b.idx(b.memberChain(t.archVar, "cols", hs.colName!), "__r")),
+            b.varDecl("const", nVar, coercedNode),
+            b.ifStmt(valDiff, changeBody),
+          );
+        } else {
+          out.push(
+            b.exprStmt(
+              b.assign(b.idx(b.memberChain(t.archVar, "cols", hs.colName!), "__r"), coercedNode),
+              hs.loc,
+            ),
+          );
+        }
+      }
+      return out;
+    };
 
     // ========================================================================
-    // M2: Steady-State Columnar Fast Path (Hook-Groups Outer, Row Loop Inner)
-    //     + Same-Dep Fusion & Safe Read/Write Reordering
+    // M2: Steady-State Columnar Fast Path
     // ========================================================================
     if (opDepMasks.size > 0) {
       const branchDepMasks = collectTransitiveBranchDepMasks(seg, t, segments, tableColBits);
       const steadyGroups = planSteadyGroups(seg, t, segTracksHostDirty, tableColBits);
 
-      const steadyCondParts = [`!${t.name}_hasLifecycle`];
-      for (const m of branchDepMasks.values()) {
-        steadyCondParts.push(
-          `(${tables[m.tableIdx].name}_deltaColMask${m.wordIdx} & ${m.mask}) === 0`,
-        );
-      }
+      const steadyCondNodes: AstNode[] = [
+        b.unary("!", b.id(`${t.name}_hasLifecycle`)),
+        ...[...branchDepMasks.values()].map((m) =>
+          b.binary(
+            "===",
+            b.binary("&", b.id(`${tables[m.tableIdx].name}_deltaColMask${m.wordIdx}`), b.lit(m.mask)),
+            b.lit(0),
+          ),
+        ),
+      ];
+      const steadyCond = b.foldLogical("&&", steadyCondNodes);
 
       if (steadyGroups.length === 0) {
-        lines.push(`  if (${steadyCondParts.join(" && ")}) return;`);
+        opBody.push(b.ifStmt(steadyCond, b.ret()));
       } else {
-        const useSparseGroupDispatch =
-          steadyGroups.length >= SPARSE_OP_GROUP_THRESHOLD;
+        const useSparseGroupDispatch = steadyGroups.length >= SPARSE_OP_GROUP_THRESHOLD;
         const steadyInlineStagedWords = new Set<number>();
         const steadyViewMaskWords = new Set<number>();
         let steadyUsesDirty = false;
@@ -208,9 +433,7 @@ export function emitOperators(ctx: EmitContext): void {
             if (st.kind === "effect" && st.hookStep) {
               if (st.hookStep.usesDirty) steadyUsesDirty = true;
               if (st.hookStep.inlineStagedWords) {
-                for (const w of st.hookStep.inlineStagedWords) {
-                  steadyInlineStagedWords.add(w);
-                }
+                for (const w of st.hookStep.inlineStagedWords) steadyInlineStagedWords.add(w);
               }
             } else if (st.kind === "memo" && st.hookStep) {
               for (const colName of getMemoCols(st.hookStep)) {
@@ -232,15 +455,13 @@ export function emitOperators(ctx: EmitContext): void {
           }
         }
 
-        // Reusable emitter for a single steady group's inner row loop (M2 flat, M3 sparse bitset, M4 L2 Selection Vector)
         const opHasRowSel = tableHasRowSel(t);
         const opHasSinkSel = segHasSinkSel(seg);
 
-        const emitSteadyGroupBody = (
+        const emitSteadyGroupBodyAst = (
           g: SteadyGroup,
-          blockIndent: string,
           updateLocalDm: boolean,
-        ): void => {
+        ): AstNode[] => {
           const gUsesId = g.steps.some((s) => s.usesId);
           const sinkDirtyMerged = new Map<string, number>();
           const nonSinkSteps: SteadyStep[] = [];
@@ -271,238 +492,231 @@ export function emitOperators(ctx: EmitContext): void {
           }
           const gHasSinkDirty = sinkDirtyMerged.size > 0;
           const wrapEffects = nonSinkSteps.length > 1 || gUsesId;
-          const rowDiff = emitDepDiff(ctx, g.deps, t.index);
 
-          const emitRowLoop = (loopMode: "full" | "sparse", indent: string): void => {
+          const emitRowLoopAst = (loopMode: "full" | "sparse"): AstNode[] => {
+            const rowDiff = emitDepDiffAst(ctx, g.deps, t.index);
+            const preLoop: AstNode[] = [];
             if (gUsesId) {
-              lines.push(`${indent}const __rowToId = ${t.archVar}.rowToId;`);
-              lines.push(`${indent}const __gen = ${t.archVar}.gen;`);
-            }
-            const gLoopLines: string[] = [];
-            if (loopMode === "sparse") {
-              lines.push(`${indent}const __dRows = ${t.name}_deltaSel.rows;`);
-              lines.push(`${indent}const __dCnt = ${t.name}_deltaSel.count;`);
-              gLoopLines.push(`${indent}for (let __di = 0; __di < __dCnt; __di++) {`);
-              gLoopLines.push(`${indent}  const __r = __dRows[__di];`);
-            } else {
-              gLoopLines.push(`${indent}for (let __r = 0; __r < count; __r++) {`);
-            }
-            if (g.guard) {
-              gLoopLines.push(
-                `${indent}  if (${t.archVar}.cols.${g.guard.branchId}[__r] !== ${g.guard.state}) continue;`,
+              preLoop.push(
+                b.varDecl("const", "__rowToId", b.memberChain(t.archVar, "rowToId")),
+                b.varDecl("const", "__gen", b.memberChain(t.archVar, "gen")),
               );
             }
-            gLoopLines.push(`${indent}  if (${rowDiff}) {`);
-            if (gUsesId) {
-              gLoopLines.push(`${indent}    const __id = __rowToId[__r];`);
-              gLoopLines.push(`${indent}    const __myGen = __gen[__id];`);
+            if (loopMode === "sparse") {
+              preLoop.push(
+                b.varDecl("const", "__dRows", b.memberChain(`${t.name}_deltaSel`, "rows")),
+                b.varDecl("const", "__dCnt", b.memberChain(`${t.name}_deltaSel`, "count")),
+              );
             }
-            const trackSparseRowWrite = loopMode === "sparse" && opHasRowSel && gHasSelfInlineWrite;
+
+            const innerIfBody: AstNode[] = [];
+            if (gUsesId) {
+              innerIfBody.push(
+                b.varDecl("const", "__id", b.idx(b.id("__rowToId"), "__r")),
+                b.varDecl("const", "__myGen", b.idx(b.id("__gen"), "__id")),
+              );
+            }
+            const trackSparseRowWrite =
+              loopMode === "sparse" && opHasRowSel && gHasSelfInlineWrite;
             if (trackSparseRowWrite) {
-              gLoopLines.push(`${indent}    const __hadDirty = __dirty; __dirty = false;`);
+              innerIfBody.push(
+                b.varDecl("const", "__hadDirty", b.id("__dirty")),
+                b.exprStmt(b.assign(b.id("__dirty"), b.lit(false))),
+              );
             }
             for (let sIdx = 0; sIdx < nonSinkSteps.length; sIdx++) {
               const st = nonSinkSteps[sIdx];
               const hs = st.hookStep!;
               if (st.kind === "memo") {
-                if (hs.recordFields) {
-                  const isLiteralFast = hs.recordFields.every(
-                    (rf) => rf.sysFieldExpr !== undefined,
-                  );
-                  const recVar = `__recM${sIdx}`;
-                  if (!isLiteralFast) {
-                    gLoopLines.push(`${indent}    const ${recVar} = (${hs.sysCode});`);
-                  }
-                  for (let fIdx = 0; fIdx < hs.recordFields.length; fIdx++) {
-                    const rf = hs.recordFields[fIdx];
-                    const rawVal = isLiteralFast
-                      ? rf.sysFieldExpr!
-                      : `${recVar}.${rf.fieldName}`;
-                    if (t.subscribed.has(rf.colName)) {
-                      const bit = tableColBits.get(t.index)!.get(rf.colName)!;
-                      const pVar = `__prevM${sIdx}_${fIdx}`;
-                      const nVar = `__nextM${sIdx}_${fIdx}`;
-                      const valDiff = isExactInequalitySafe(rf.type)
-                        ? `${pVar} !== ${nVar}`
-                        : `!Object.is(${pVar}, ${nVar})`;
-                      const dmUpdate =
-                        updateLocalDm &&
-                        steadyLocalDeltaKeys.has(`${t.index}:${bit.wordIdx}`)
-                          ? ` __dm_${t.index}_${bit.wordIdx} |= ${bit.bitMask};`
-                          : "";
-                      gLoopLines.push(
-                        `${indent}    const ${pVar} = ${t.archVar}.cols.${rf.colName}[__r];`,
-                      );
-                      gLoopLines.push(
-                        `${indent}    const ${nVar} = ${coerceExpr(rf.type, rawVal)};`,
-                      );
-                      gLoopLines.push(
-                        `${indent}    if (${valDiff}) { ${t.archVar}.cols.${rf.colName}__prev[__r] = ${pVar}; ${t.archVar}.cols.${rf.colName}[__r] = ${nVar}; __vm${bit.wordIdx} |= ${bit.bitMask};${dmUpdate} }`,
-                      );
-                    } else {
-                      gLoopLines.push(
-                        `${indent}    ${t.archVar}.cols.${rf.colName}[__r] = ${coerceExpr(rf.type, rawVal)};`,
-                      );
-                    }
-                  }
-                } else {
-                  const isSub = t.subscribed.has(hs.colName!);
-                  if (isSub) {
-                    const bit = tableColBits.get(t.index)!.get(hs.colName!)!;
-                    const pVar = `__prevM${sIdx}`;
-                    const nVar = `__nextM${sIdx}`;
-                    const valDiff = isExactInequalitySafe(hs.type!)
-                      ? `${pVar} !== ${nVar}`
-                      : `!Object.is(${pVar}, ${nVar})`;
-                    const dmUpdate =
-                      updateLocalDm && steadyLocalDeltaKeys.has(`${t.index}:${bit.wordIdx}`)
-                        ? ` __dm_${t.index}_${bit.wordIdx} |= ${bit.bitMask};`
-                        : "";
-                    gLoopLines.push(
-                      `${indent}    const ${pVar} = ${t.archVar}.cols.${hs.colName}[__r];`,
-                    );
-                    gLoopLines.push(
-                      `${indent}    const ${nVar} = ${coerceExpr(hs.type!, hs.sysCode)};`,
-                    );
-                    gLoopLines.push(
-                      `${indent}    if (${valDiff}) { ${t.archVar}.cols.${hs.colName}__prev[__r] = ${pVar}; ${t.archVar}.cols.${hs.colName}[__r] = ${nVar}; __vm${bit.wordIdx} |= ${bit.bitMask};${dmUpdate} }`,
-                    );
-                  } else {
-                    gLoopLines.push(
-                      `${indent}    ${t.archVar}.cols.${hs.colName}[__r] = ${coerceExpr(hs.type!, hs.sysCode)};`,
-                    );
-                  }
-                }
+                innerIfBody.push(
+                  ...emitMemoStepAst(
+                    hs,
+                    sIdx,
+                    (wIdx) => updateLocalDm && steadyLocalDeltaKeys.has(`${t.index}:${wIdx}`),
+                  ),
+                );
               } else {
+                const effStmts = hs.sysStmts
+                  ? cloneAst(hs.sysStmts)
+                  : parseJsStmts(hs.sysCode).map((s) => stampLocTree(s, hs.loc));
                 if (wrapEffects) {
-                  gLoopLines.push(`${indent}    { ${hs.sysCode} }`);
+                  innerIfBody.push(b.block(effStmts));
                 } else {
-                  gLoopLines.push(`${indent}    ${hs.sysCode}`);
+                  innerIfBody.push(...effStmts);
                 }
               }
             }
             if (trackSparseRowWrite) {
-              gLoopLines.push(
-                `${indent}    if (__dirty) { ${t.name}_stagedSel.mark(__r, count); } else { __dirty = __hadDirty; }`,
+              innerIfBody.push(
+                b.ifStmt(
+                  b.id("__dirty"),
+                  [
+                    b.exprStmt(
+                      b.call(b.memberChain(`${t.name}_stagedSel`, "mark"), [
+                        b.id("__r"),
+                        b.id("count"),
+                      ]),
+                    ),
+                  ],
+                  [b.exprStmt(b.assign(b.id("__dirty"), b.id("__hadDirty")))],
+                ),
               );
             }
             if (gHasSinkDirty) {
               for (const [dCol, mask] of sinkDirtyMerged) {
                 const singleBitWord =
                   tableDirtyWordPropCount.get(`${t.index}:${dCol}`) === 1;
-                const markStmt = singleBitWord
-                  ? `${t.archVar}.cols.${dCol}[__r] = 1;`
-                  : `${t.archVar}.cols.${dCol}[__r] |= ${mask};`;
-                gLoopLines.push(`${indent}    ${markStmt}`);
+                innerIfBody.push(
+                  b.exprStmt(
+                    singleBitWord
+                      ? b.assign(b.idx(b.memberChain(t.archVar, "cols", dCol), "__r"), b.lit(1))
+                      : b.assign(
+                          b.idx(b.memberChain(t.archVar, "cols", dCol), "__r"),
+                          b.lit(mask),
+                          "|=",
+                        ),
+                  ),
+                );
               }
-              gLoopLines.push(`${indent}    __segHostDirty = true;`);
+              innerIfBody.push(b.exprStmt(b.assign(b.id("__segHostDirty"), b.lit(true))));
               if (loopMode === "sparse" && opHasSinkSel) {
-                gLoopLines.push(`${indent}    ${seg.name}_sinkSel.mark(__r, count);`);
+                innerIfBody.push(
+                  b.exprStmt(
+                    b.call(b.memberChain(`${seg.name}_sinkSel`, "mark"), [
+                      b.id("__r"),
+                      b.id("count"),
+                    ]),
+                  ),
+                );
               }
             }
-            gLoopLines.push(`${indent}  }`);
-            gLoopLines.push(`${indent}}`);
 
-            const hoistedGroup = hoistLoopAccesses(gLoopLines, indent);
-            const cseGroupBody = applyCSE(
+            const loopBody: AstNode[] = [];
+            if (loopMode === "sparse") {
+              loopBody.push(b.varDecl("const", "__r", b.idx(b.id("__dRows"), "__di")));
+            }
+            if (g.guard) {
+              loopBody.push(
+                b.ifStmt(
+                  b.binary(
+                    "!==",
+                    b.idx(b.memberChain(t.archVar, "cols", g.guard.branchId), "__r"),
+                    b.lit(g.guard.state),
+                  ),
+                  b.cont(),
+                ),
+              );
+            }
+            loopBody.push(b.ifStmt(rowDiff, innerIfBody));
+
+            const forNode =
+              loopMode === "sparse"
+                ? b.forRange("__di", "__dCnt", loopBody)
+                : b.forRange("__r", "count", loopBody);
+
+            const hoistedGroup = hoistLoopAccessesAst([forNode]);
+            const cseGroupBody = applyParentRowCSEAst(
+              tables,
+              t,
               hoistedGroup.body,
               hoistedGroup.decls,
-              `${indent}  `,
             );
-            const finalGroupBody = applySingletonRootFastPath(
+            const finalGroupBody = applySingletonRootFastPathAst(
               tables,
               t,
               hoistedGroup.decls,
               cseGroupBody,
-              indent,
             );
-            lines.push(...hoistedGroup.decls);
-            const groupLoc = nonSinkSteps.find((s) => s.hookStep?.loc)?.hookStep?.loc;
-            if (groupLoc) {
-              ctx.pushLines(finalGroupBody, groupLoc);
-            } else {
-              lines.push(...finalGroupBody);
-            }
 
+            const postLoop: AstNode[] = [];
             if (loopMode === "full") {
               if (opHasRowSel && gSubMemoBits.length > 0) {
-                const vmCheck = gSubMemoBits
-                  .map((b) => `(__vm${b.wordIdx} & ${b.bitMask}) !== 0`)
-                  .join(" || ");
-                lines.push(`${indent}if (${vmCheck}) ${t.name}_deltaSel.markAll();`);
+                const vmChecks = gSubMemoBits.map((bm) =>
+                  b.binary("!==", b.binary("&", b.id(`__vm${bm.wordIdx}`), b.lit(bm.bitMask)), b.lit(0)),
+                );
+                postLoop.push(
+                  b.ifStmt(
+                    b.foldLogical("||", vmChecks),
+                    b.exprStmt(b.call(b.memberChain(`${t.name}_deltaSel`, "markAll"))),
+                  ),
+                );
               }
               if (opHasSinkSel && gHasSinkDirty) {
-                lines.push(`${indent}if (__segHostDirty) ${seg.name}_sinkSel.markAll();`);
+                postLoop.push(
+                  b.ifStmt(
+                    b.id("__segHostDirty"),
+                    b.exprStmt(b.call(b.memberChain(`${seg.name}_sinkSel`, "markAll"))),
+                  ),
+                );
               }
             }
+            return [...preLoop, ...hoistedGroup.decls, ...finalGroupBody, ...postLoop];
           };
 
-          // DBSP Join Differential Rule: Delta(P join C) = (Delta P join C) U (P join Delta C)
-          // Only groups depending on self columns can take the O(|Delta C|) sparse row vector path.
-          // Pure ancestor-dep groups (e.g. tick-driven particles) stay 100% branch-free dense loops!
           const ancestorDeps = g.deps.filter((d) => d.tableIdx !== t.index);
           const selfDeps = g.deps.filter((d) => d.tableIdx === t.index);
           if (opHasRowSel && selfDeps.length > 0) {
             const ancMasks = collectDepMasks(ancestorDeps, tableColBits);
-            const sparseCondParts = [`!${t.name}_deltaSel.all`];
-            for (const m of ancMasks.values()) {
-              sparseCondParts.push(
-                `(${tables[m.tableIdx].name}_deltaColMask${m.wordIdx} & ${m.mask}) === 0`,
-              );
-            }
-            lines.push(`${blockIndent}if (${sparseCondParts.join(" && ")}) {`);
-            emitRowLoop("sparse", `${blockIndent}  `);
-            lines.push(`${blockIndent}} else {`);
-            emitRowLoop("full", `${blockIndent}  `);
-            lines.push(`${blockIndent}}`);
-          } else {
-            emitRowLoop("full", blockIndent);
+            const sparseConds: AstNode[] = [
+              b.unary("!", b.memberChain(`${t.name}_deltaSel`, "all")),
+              ...[...ancMasks.values()].map((m) =>
+                b.binary(
+                  "===",
+                  b.binary("&", b.id(`${tables[m.tableIdx].name}_deltaColMask${m.wordIdx}`), b.lit(m.mask)),
+                  b.lit(0),
+                ),
+              ),
+            ];
+            return [
+              b.ifStmt(
+                b.foldLogical("&&", sparseConds),
+                emitRowLoopAst("sparse"),
+                emitRowLoopAst("full"),
+              ),
+            ];
           }
+          return emitRowLoopAst("full");
         };
 
-        lines.push(`  if (${steadyCondParts.join(" && ")}) {`);
+        const steadyIfBody: AstNode[] = [];
         if (steadyUsesDirty) {
-          lines.push(`    let __dirty = false;`);
+          steadyIfBody.push(b.varDecl("let", "__dirty", b.lit(false)));
         }
-        for (const w of [...steadyInlineStagedWords].sort((a, b) => a - b)) {
-          lines.push(`    let __sm${w} = 0;`);
+        for (const w of [...steadyInlineStagedWords].sort((a, c) => a - c)) {
+          steadyIfBody.push(b.varDecl("let", `__sm${w}`, b.lit(0)));
         }
-        for (const w of [...steadyViewMaskWords].sort((a, b) => a - b)) {
-          lines.push(`    let __vm${w} = 0;`);
+        for (const w of [...steadyViewMaskWords].sort((a, c) => a - c)) {
+          steadyIfBody.push(b.varDecl("let", `__vm${w}`, b.lit(0)));
         }
         for (const { tableIdx, wordIdx } of steadyLocalDeltaKeys.values()) {
-          lines.push(
-            `    let __dm_${tableIdx}_${wordIdx} = ${tables[tableIdx].name}_deltaColMask${wordIdx};`,
+          steadyIfBody.push(
+            b.varDecl(
+              "let",
+              `__dm_${tableIdx}_${wordIdx}`,
+              b.id(`${tables[tableIdx].name}_deltaColMask${wordIdx}`),
+            ),
           );
         }
         if (steadyTracksHostDirty) {
-          lines.push(`    let __segHostDirty = false;`);
+          steadyIfBody.push(b.varDecl("let", "__segHostDirty", b.lit(false)));
         }
 
         if (useSparseGroupDispatch) {
-          // ====================================================================
-          // M3 Two-Stage Sparse Bitset Dispatch: Column Bitset -> Group Bitset
-          //   Stage A: O(changedCols) via w & -w + Math.clz32
-          //   Stage B: O(activeGroups) in strict topological order + same-pass memo cascade
-          // ====================================================================
           const groupWords = Math.ceil(steadyGroups.length / 30);
           for (let hw = 0; hw < groupWords; hw++) {
-            lines.push(`    let __hm${hw} = 0;`);
+            steadyIfBody.push(b.varDecl("let", `__hm${hw}`, b.lit(0)));
           }
 
-          // Map each self-table memo produced in this segment to its producer group index
           const selfProducedMemoGroupIdx = new Map<string, number>();
           for (let gIdx = 0; gIdx < steadyGroups.length; gIdx++) {
             for (const st of steadyGroups[gIdx].steps) {
-              if (st.writesSelfMemo !== null) {
-                selfProducedMemoGroupIdx.set(st.writesSelfMemo, gIdx);
+              const writes = st.writesSelfMemos ?? (st.writesSelfMemo ? [st.writesSelfMemo] : []);
+              for (const wCol of writes) {
+                selfProducedMemoGroupIdx.set(wCol, gIdx);
               }
             }
           }
 
-          // Build static dispatch maps:
-          //   1) External/base/prior-segment columns -> target group bitsets (Stage A)
-          //   2) Self-produced subscribed memos -> downstream group bitsets (same-pass cascade in Stage B)
           const colToGroupMasks = new Map<
             string,
             {
@@ -558,313 +772,371 @@ export function emitOperators(ctx: EmitContext): void {
             }
           }
 
-          const formatHmOrs = (targets: Map<number, number>): string =>
+          const buildHmOrStmts = (targets: Map<number, number>): AstNode[] =>
             [...targets.entries()]
-              .sort((a, b) => a[0] - b[0])
-              .map(([hw, mask]) => `__hm${hw} |= ${mask};`)
-              .join(" ");
+              .sort((a, c) => a[0] - c[0])
+              .map(([hw, mask]) =>
+                b.exprStmt(b.assign(b.id(`__hm${hw}`), b.lit(mask), "|=")),
+              );
 
-          // Stage A: Activate affected group bits from non-zero source deltaColMasks
           for (const entry of colToGroupMasks.values()) {
-            const srcMaskExpr = `${tables[entry.tableIdx].name}_deltaColMask${entry.wordIdx}`;
+            const srcMaskId = `${tables[entry.tableIdx].name}_deltaColMask${entry.wordIdx}`;
             if (entry.byBitPos.size < 4) {
-              for (const [bitPos, targets] of [...entry.byBitPos.entries()].sort((a, b) => a[0] - b[0])) {
-                lines.push(
-                  `    if ((${srcMaskExpr} & ${1 << bitPos}) !== 0) { ${formatHmOrs(targets)} }`,
+              for (const [bitPos, targets] of [...entry.byBitPos.entries()].sort((a, c) => a[0] - c[0])) {
+                steadyIfBody.push(
+                  b.ifStmt(
+                    b.binary("!==", b.binary("&", b.id(srcMaskId), b.lit(1 << bitPos)), b.lit(0)),
+                    buildHmOrStmts(targets),
+                  ),
                 );
               }
             } else {
-              lines.push(`    {`);
-              lines.push(`      let __cw = ${srcMaskExpr} & ${entry.relevantMask};`);
-              lines.push(`      while (__cw !== 0) {`);
-              lines.push(`        const __cb = __cw & -__cw;`);
-              lines.push(`        __cw ^= __cb;`);
-              lines.push(`        switch (31 - Math.clz32(__cb)) {`);
-              for (const [bitPos, targets] of [...entry.byBitPos.entries()].sort((a, b) => a[0] - b[0])) {
-                lines.push(`          case ${bitPos}: ${formatHmOrs(targets)} break;`);
-              }
-              lines.push(`        }`);
-              lines.push(`      }`);
-              lines.push(`    }`);
+              const cases = [...entry.byBitPos.entries()]
+                .sort((a, c) => a[0] - c[0])
+                .map(([bitPos, targets]) =>
+                  b.switchCase(b.lit(bitPos), [...buildHmOrStmts(targets), b.brk()]),
+                );
+              steadyIfBody.push(
+                b.block([
+                  b.varDecl("let", "__cw", b.binary("&", b.id(srcMaskId), b.lit(entry.relevantMask))),
+                  b.whileLoop(b.binary("!==", b.id("__cw"), b.lit(0)), [
+                    b.varDecl("const", "__cb", b.binary("&", b.id("__cw"), b.unary("-", b.id("__cw")))),
+                    b.exprStmt(b.assign(b.id("__cw"), b.id("__cb"), "^=")),
+                    b.switchStmt(
+                      b.binary("-", b.lit(31), b.call(b.memberChain("Math", "clz32"), [b.id("__cb")])),
+                      cases,
+                    ),
+                  ]),
+                ]),
+              );
             }
           }
 
-          // Stage B: Execute active groups in strict ascending topological order (low-bit -> high-bit)
           for (let hw = 0; hw < groupWords; hw++) {
             const startIdx = hw * 30;
             const endIdx = Math.min(steadyGroups.length, startIdx + 30);
-            lines.push(`    while (__hm${hw} !== 0) {`);
-            lines.push(`      const __hb = __hm${hw} & -__hm${hw};`);
-            lines.push(`      __hm${hw} ^= __hb;`);
-            lines.push(`      switch (31 - Math.clz32(__hb)) {`);
+            const cases: AstNode[] = [];
             for (let gIdx = startIdx; gIdx < endIdx; gIdx++) {
               const localIdx = gIdx - startIdx;
               const g = steadyGroups[gIdx];
-              lines.push(`        case ${localIdx}: {`);
-              emitSteadyGroupBody(g, "          ", false);
-              // Propagate any changed self-produced memos to downstream groups in higher bit/word positions
+              const caseBody = emitSteadyGroupBodyAst(g, false);
               for (const st of g.steps) {
-                if (st.writesSelfMemo === null) continue;
-                const targets = memoToGroupMasks.get(st.writesSelfMemo);
-                if (!targets || targets.size === 0) continue;
-                const bit = tableColBits.get(t.index)!.get(st.writesSelfMemo)!;
-                lines.push(
-                  `          if ((__vm${bit.wordIdx} & ${bit.bitMask}) !== 0) { ${formatHmOrs(targets)} }`,
-                );
+                const writes = st.writesSelfMemos ?? (st.writesSelfMemo ? [st.writesSelfMemo] : []);
+                for (const wCol of writes) {
+                  const targets = memoToGroupMasks.get(wCol);
+                  if (!targets || targets.size === 0) continue;
+                  const bit = tableColBits.get(t.index)!.get(wCol)!;
+                  caseBody.push(
+                    b.ifStmt(
+                      b.binary("!==", b.binary("&", b.id(`__vm${bit.wordIdx}`), b.lit(bit.bitMask)), b.lit(0)),
+                      buildHmOrStmts(targets),
+                    ),
+                  );
+                }
               }
-              lines.push(`          break;`);
-              lines.push(`        }`);
+              cases.push(b.switchCase(b.lit(localIdx), [b.block([...caseBody, b.brk()])]));
             }
-            lines.push(`      }`);
-            lines.push(`    }`);
+            steadyIfBody.push(
+              b.whileLoop(b.binary("!==", b.id(`__hm${hw}`), b.lit(0)), [
+                b.varDecl(
+                  "const",
+                  "__hb",
+                  b.binary("&", b.id(`__hm${hw}`), b.unary("-", b.id(`__hm${hw}`))),
+                ),
+                b.exprStmt(b.assign(b.id(`__hm${hw}`), b.id("__hb"), "^=")),
+                b.switchStmt(
+                  b.binary("-", b.lit(31), b.call(b.memberChain("Math", "clz32"), [b.id("__hb")])),
+                  cases,
+                ),
+              ]),
+            );
           }
         } else {
-          // Narrow operator (< 12 groups): zero-overhead flat columnar dispatch (M2)
           for (const g of steadyGroups) {
             const needOuterMaskCheck = !sameMaskMap(g.depMasks, opDepMasks);
+            const gStmts = emitSteadyGroupBodyAst(g, true);
             if (needOuterMaskCheck) {
-              const maskCond = [...g.depMasks.values()]
-                .map((m) => `(__dm_${m.tableIdx}_${m.wordIdx} & ${m.mask}) !== 0`)
-                .join(" || ");
-              lines.push(`    if (${maskCond}) {`);
+              const maskChecks = [...g.depMasks.values()].map((m) =>
+                b.binary(
+                  "!==",
+                  b.binary("&", b.id(`__dm_${m.tableIdx}_${m.wordIdx}`), b.lit(m.mask)),
+                  b.lit(0),
+                ),
+              );
+              steadyIfBody.push(b.ifStmt(b.foldLogical("||", maskChecks), gStmts));
             } else if (steadyGroups.length > 1) {
-              lines.push(`    {`);
-            }
-            const blockIndent =
-              needOuterMaskCheck || steadyGroups.length > 1 ? "      " : "    ";
-            emitSteadyGroupBody(g, blockIndent, true);
-            if (needOuterMaskCheck || steadyGroups.length > 1) {
-              lines.push(`    }`);
+              steadyIfBody.push(b.block(gStmts));
+            } else {
+              steadyIfBody.push(...gStmts);
             }
           }
         }
 
-        for (const w of [...steadyInlineStagedWords].sort((a, b) => a - b)) {
-          lines.push(`    if (__sm${w} !== 0) ${t.name}_stagedColMask${w} |= __sm${w};`);
+        for (const w of [...steadyInlineStagedWords].sort((a, c) => a - c)) {
+          steadyIfBody.push(
+            b.ifStmt(
+              b.binary("!==", b.id(`__sm${w}`), b.lit(0)),
+              b.exprStmt(b.assign(b.id(`${t.name}_stagedColMask${w}`), b.id(`__sm${w}`), "|=")),
+            ),
+          );
         }
-        for (const w of [...steadyViewMaskWords].sort((a, b) => a - b)) {
-          lines.push(
-            `    if (__vm${w} !== 0) { ${t.name}_deltaColMask${w} |= __vm${w}; ${t.name}_prevDeltaColMask${w} |= __vm${w}; }`,
+        for (const w of [...steadyViewMaskWords].sort((a, c) => a - c)) {
+          steadyIfBody.push(
+            b.ifStmt(b.binary("!==", b.id(`__vm${w}`), b.lit(0)), [
+              b.exprStmt(b.assign(b.id(`${t.name}_deltaColMask${w}`), b.id(`__vm${w}`), "|=")),
+              b.exprStmt(b.assign(b.id(`${t.name}_prevDeltaColMask${w}`), b.id(`__vm${w}`), "|=")),
+            ]),
           );
         }
         if (steadyTracksHostDirty) {
-          lines.push(`    if (__segHostDirty) ${seg.name}_hasHostDirty = true;`);
+          steadyIfBody.push(
+            b.ifStmt(
+              b.id("__segHostDirty"),
+              b.exprStmt(b.assign(b.id(`${seg.name}_hasHostDirty`), b.lit(true))),
+            ),
+          );
         }
         if (steadyUsesDirty) {
-          lines.push(`    if (__dirty) scheduleFlush();`);
+          steadyIfBody.push(b.ifStmt(b.id("__dirty"), b.exprStmt(b.call("scheduleFlush"))));
         }
-        lines.push(`    return;`);
-        lines.push(`  }`);
+        steadyIfBody.push(b.ret());
+        opBody.push(b.ifStmt(steadyCond, steadyIfBody));
       }
     }
 
-    // Lifecycle Slow Path (newly inserted rows, deleting rows, or <If> branch transitions)
-    lines.push(`  const cols = ${t.archVar}.cols;`);
-    lines.push(`  const col___state = cols.__state;`);
-    lines.push(`  let __dirty = false;`);
-    for (const w of [...inlineStagedWords].sort((a, b) => a - b)) {
-      lines.push(`  let __sm${w} = 0;`);
+    // Lifecycle Slow Path
+    opBody.push(
+      b.varDecl("const", "cols", b.memberChain(t.archVar, "cols")),
+      b.varDecl("const", "col___state", b.memberChain("cols", "__state")),
+      b.varDecl("let", "__dirty", b.lit(false)),
+    );
+    for (const w of [...inlineStagedWords].sort((a, c) => a - c)) {
+      opBody.push(b.varDecl("let", `__sm${w}`, b.lit(0)));
     }
-    for (const w of [...viewMaskWords].sort((a, b) => a - b)) {
-      lines.push(`  let __vm${w} = 0;`);
+    for (const w of [...viewMaskWords].sort((a, c) => a - c)) {
+      opBody.push(b.varDecl("let", `__vm${w}`, b.lit(0)));
     }
     for (const { tableIdx, wordIdx } of localDeltaKeys.values()) {
-      lines.push(
-        `  let __dm_${tableIdx}_${wordIdx} = ${tables[tableIdx].name}_deltaColMask${wordIdx};`,
+      opBody.push(
+        b.varDecl(
+          "let",
+          `__dm_${tableIdx}_${wordIdx}`,
+          b.id(`${tables[tableIdx].name}_deltaColMask${wordIdx}`),
+        ),
       );
     }
     if (segTracksHostDirty) {
-      lines.push(`  let __segHostDirty = false;`);
+      opBody.push(b.varDecl("let", "__segHostDirty", b.lit(false)));
     }
-    // Hoist hot-loop column arrays & parent idToRow outside the loop
-    const segBodyLines: string[] = [];
+
     const loopUsesId =
       seg.hookSteps.some((s) => s.usesId) ||
-      seg.initLines.some((l) => l.includes("__id") || l.includes("__myGen")) ||
-      [...seg.branchInitLines.values()].some(
-        (b) =>
-          b.then.some((l) => l.includes("__id") || l.includes("__myGen")) ||
-          b.else.some((l) => l.includes("__id") || l.includes("__myGen")),
+      stmtsUseId(seg.initStmts) ||
+      [...seg.branchInitStmts.values()].some(
+        (bi) => stmtsUseId(bi.then) || stmtsUseId(bi.else),
       );
     if (loopUsesId) {
-      lines.push(`  const __rowToId = ${t.archVar}.rowToId;`);
-      lines.push(`  const __gen = ${t.archVar}.gen;`);
+      opBody.push(
+        b.varDecl("const", "__rowToId", b.memberChain(t.archVar, "rowToId")),
+        b.varDecl("const", "__gen", b.memberChain(t.archVar, "gen")),
+      );
     }
 
-    const sysLoopLines: string[] = [];
-    sysLoopLines.push(`  for (let __r = 0; __r < count; __r++) {`);
-    sysLoopLines.push(`    const __st = col___state[__r];`);
-    sysLoopLines.push(`    if (__st === 3) continue;`);
+    const sysLoopBody: AstNode[] = [
+      b.varDecl("const", "__st", b.idx(b.id("col___state"), "__r")),
+      b.ifStmt(b.binary("===", b.id("__st"), b.lit(3)), b.cont()),
+    ];
     if (loopUsesId) {
-      sysLoopLines.push(`    const __id = __rowToId[__r];`);
-      sysLoopLines.push(`    const __myGen = __gen[__id];`);
+      sysLoopBody.push(
+        b.varDecl("const", "__id", b.idx(b.id("__rowToId"), "__r")),
+        b.varDecl("const", "__myGen", b.idx(b.id("__gen"), "__id")),
+      );
     }
-    void segBodyLines;
 
-    // Case A: Newly inserted row (__st === 1) -> run init lines ONLY (no update!)
-    sysLoopLines.push(`    if (__st === 1) {`);
-    for (const line of seg.initLines) {
-      sysLoopLines.push(`      ${line}`);
+    // Case A: Newly inserted row (__st === 1)
+    const st1Body: AstNode[] = [];
+    if (seg.initStmts.length > 0) {
+      st1Body.push(...cloneAst(seg.initStmts));
     }
-    // Evaluate branches owned by this segment on init
     for (const bid of seg.branchIds) {
-      const br = t.branches.find((b) => b.id === bid)!;
-      const pCond = emitGuardCondition(t, br.parentGuard);
-      sysLoopLines.push(
-        `      cols.${br.id}[__r] = (${pCond}) ? ((${br.testSysExpr}) ? 1 : ${br.hasAlternate ? 2 : 0}) : 0;`,
+      const br = t.branches.find((x) => x.id === bid)!;
+      const pCond = emitGuardConditionAst(t, br.parentGuard);
+      st1Body.push(
+        b.exprStmt(
+          b.assign(
+            b.idx(b.memberChain("cols", br.id), "__r"),
+            b.cond(
+              pCond,
+              b.cond(
+                br.testSysAst ? cloneAst(br.testSysAst) : parseJsExpr(br.testSysExpr),
+                b.lit(1),
+                b.lit(br.hasAlternate ? 2 : 0),
+              ),
+              b.lit(0),
+            ),
+          ),
+        ),
+        b.exprStmt(b.assign(b.idx(b.memberChain("cols", `${br.id}__prev`), "__r"), b.lit(0))),
       );
-      sysLoopLines.push(`      cols.${br.id}__prev[__r] = 0;`);
-      const bInit = seg.branchInitLines.get(bid);
+      const bInit = seg.branchInitStmts.get(bid);
       if (bInit && bInit.then.length > 0) {
-        sysLoopLines.push(`      if (cols.${br.id}[__r] === 1) {`);
-        for (const l of bInit.then) sysLoopLines.push(`        ${l}`);
-        sysLoopLines.push(`      }`);
+        st1Body.push(
+          b.ifStmt(
+            b.binary("===", b.idx(b.memberChain("cols", br.id), "__r"), b.lit(1)),
+            cloneAst(bInit.then),
+          ),
+        );
       }
       if (bInit && bInit.else.length > 0) {
-        sysLoopLines.push(`      if (cols.${br.id}[__r] === 2) {`);
-        for (const l of bInit.else) sysLoopLines.push(`        ${l}`);
-        sysLoopLines.push(`      }`);
+        st1Body.push(
+          b.ifStmt(
+            b.binary("===", b.idx(b.memberChain("cols", br.id), "__r"), b.lit(2)),
+            cloneAst(bInit.else),
+          ),
+        );
       }
     }
-    // Hydrate initial items of any nested <List> owned by a dynamically mounted loop row
-    if (t.isLoop) for (const childT of tables) {
-      if (
-        !childT.isLoop ||
-        childT.loopGuard ||
-        childT.listOwnerTableIdx !== t.index ||
-        !childT.listColName
-      ) {
-        continue;
+    if (t.isLoop) {
+      for (const childT of tables) {
+        if (
+          !childT.isLoop ||
+          childT.loopGuard ||
+          childT.listOwnerTableIdx !== t.index ||
+          !childT.listColName
+        ) {
+          continue;
+        }
+        if (!seg.initializedLists.has(childT.listColName)) continue;
+        const cItemBody: AstNode[] = [
+          b.varDecl(
+            "const",
+            "__existEid",
+            b.call(b.memberChain(`${childT.name}_itemToEntity`, "get"), [
+              b.memberChain("__item", "id"),
+            ]),
+          ),
+          b.ifStmt(
+            b.foldLogical("&&", [
+              b.binary("!==", b.id("__existEid"), b.id("undefined")),
+              b.binary("!==", b.idx(b.memberChain(childT.archVar, "alive"), "__existEid"), b.lit(0)),
+              b.binary(
+                "!==",
+                b.idx(
+                  b.memberChain(childT.archVar, "cols", "__state"),
+                  b.idx(b.memberChain(childT.archVar, "idToRow"), "__existEid"),
+                ),
+                b.lit(3),
+              ),
+            ]),
+            b.cont(),
+          ),
+          b.varDecl("const", "__eid", b.call(b.memberChain(childT.archVar, "alloc"))),
+          b.varDecl("const", "__cr", b.idx(b.memberChain(childT.archVar, "idToRow"), "__eid")),
+          b.exprStmt(
+            b.call(b.memberChain(`${childT.name}_itemToEntity`, "set"), [
+              b.memberChain("__item", "id"),
+              b.id("__eid"),
+            ]),
+          ),
+          b.exprStmt(
+            b.assign(b.idx(b.memberChain(childT.archVar, "cols", "__parentId"), "__cr"), b.id("__pid")),
+          ),
+          ...emitAncestorIdCopiesAst(childT, t, "__cr", "__r"),
+          b.exprStmt(
+            b.assign(
+              b.idx(b.memberChain(childT.archVar, "cols", "__listItemId"), "__cr"),
+              b.memberChain("__item", "id"),
+            ),
+          ),
+        ];
+        for (const f of childT.itemFields ?? []) {
+          cItemBody.push(
+            b.exprStmt(
+              b.assign(
+                b.idx(b.memberChain(childT.archVar, "cols", `__item_${f.name}`), "__cr"),
+                parseJsExpr(coerceExpr(f.type, `__item.${f.name}`)),
+              ),
+            ),
+          );
+        }
+        for (let w = 0; w < (tableDirtyWords.get(childT.index) ?? 0); w++) {
+          cItemBody.push(
+            b.exprStmt(
+              b.assign(
+                b.idx(b.memberChain(childT.archVar, "cols", `__hostDirty${w}`), "__cr"),
+                b.lit(0),
+              ),
+            ),
+          );
+        }
+        cItemBody.push(
+          b.exprStmt(b.assign(b.idx(b.memberChain(childT.archVar, "cols", "__state"), "__cr"), b.lit(1))),
+          b.exprStmt(b.assign(b.id(`${childT.name}_hasLifecycle`), b.lit(true))),
+        );
+        st1Body.push(
+          b.block([
+            b.varDecl("const", "__pid", b.idx(b.memberChain(t.archVar, "rowToId"), "__r")),
+            b.varDecl(
+              "const",
+              "__lst",
+              b.idx(b.memberChain(t.archVar, "cols", childT.listColName), "__r"),
+            ),
+            b.ifStmt(b.id("__lst"), [b.forOf("__item", b.id("__lst"), cItemBody)]),
+          ]),
+        );
       }
-      const listInitMarker = `.cols.${childT.listColName}[__r] =`;
-      if (!seg.initLines.some((l) => l.includes(listInitMarker))) continue;
-      sysLoopLines.push(`      {`);
-      sysLoopLines.push(`        const __pid = ${t.archVar}.rowToId[__r];`);
-      sysLoopLines.push(`        const __lst = ${t.archVar}.cols.${childT.listColName}[__r];`);
-      sysLoopLines.push(`        if (__lst) {`);
-      sysLoopLines.push(`          for (const __item of __lst) {`);
-      sysLoopLines.push(
-        `            const __existEid = ${childT.name}_itemToEntity.get(__item.id);`,
-      );
-      sysLoopLines.push(
-        `            if (__existEid !== undefined && ${childT.archVar}.alive[__existEid] !== 0 && ${childT.archVar}.cols.__state[${childT.archVar}.idToRow[__existEid]] !== 3) continue;`,
-      );
-      sysLoopLines.push(`            const __eid = ${childT.archVar}.alloc();`);
-      sysLoopLines.push(`            const __cr = ${childT.archVar}.idToRow[__eid];`);
-      sysLoopLines.push(`            ${childT.name}_itemToEntity.set(__item.id, __eid);`);
-      sysLoopLines.push(`            ${childT.archVar}.cols.__parentId[__cr] = __pid;`);
-      for (const copyLine of emitAncestorIdCopies(ctx, childT, t, "__cr", "__r", "            ")) {
-        sysLoopLines.push(copyLine);
-      }
-      sysLoopLines.push(`            ${childT.archVar}.cols.__listItemId[__cr] = __item.id;`);
-      for (const f of childT.itemFields ?? []) {
-        const coerced = coerceExpr(f.type, `__item.${f.name}`);
-        sysLoopLines.push(`            ${childT.archVar}.cols.__item_${f.name}[__cr] = ${coerced};`);
-      }
-      const cDirtyWords = tableDirtyWords.get(childT.index) ?? 0;
-      for (let w = 0; w < cDirtyWords; w++) {
-        sysLoopLines.push(`            ${childT.archVar}.cols.__hostDirty${w}[__cr] = 0;`);
-      }
-      sysLoopLines.push(`            ${childT.archVar}.cols.__state[__cr] = 1;`);
-      sysLoopLines.push(`            ${childT.name}_hasLifecycle = true;`);
-      sysLoopLines.push(`          }`);
-      sysLoopLines.push(`        }`);
-      sysLoopLines.push(`      }`);
     }
     if (isLastSegOfTable) {
-      sysLoopLines.push(`      cols.__state[__r] = 2;`);
+      st1Body.push(b.exprStmt(b.assign(b.idx(b.memberChain("cols", "__state"), "__r"), b.lit(2))));
     }
-    sysLoopLines.push(`      continue;`);
-    sysLoopLines.push(`    }`);
+    st1Body.push(b.cont());
+    sysLoopBody.push(b.ifStmt(b.binary("===", b.id("__st"), b.lit(1)), st1Body));
 
-    const emitMemoUpdate = (step: FlattenedHookStep, indent: string) => {
-      if (step.deps.length === 0) return;
-      const cond = emitDepDiff(ctx, step.deps, t.index, opDepMasks);
-      sysLoopLines.push(`${indent}if (${cond}) {`);
-      if (step.recordFields) {
-        const isLiteralFast = step.recordFields.every(
-          (rf) => rf.sysFieldExpr !== undefined,
-        );
-        if (!isLiteralFast) {
-          sysLoopLines.push(`${indent}  const __recM = (${step.sysCode});`);
-        }
-        for (let fIdx = 0; fIdx < step.recordFields.length; fIdx++) {
-          const rf = step.recordFields[fIdx];
-          const rawVal = isLiteralFast
-            ? rf.sysFieldExpr!
-            : `__recM.${rf.fieldName}`;
-          if (t.subscribed.has(rf.colName)) {
-            const bit = tableColBits.get(t.index)!.get(rf.colName)!;
-            const pVar = `__prevM_${fIdx}`;
-            const nVar = `__nextM_${fIdx}`;
-            const valDiff = isExactInequalitySafe(rf.type)
-              ? `${pVar} !== ${nVar}`
-              : `!Object.is(${pVar}, ${nVar})`;
-            sysLoopLines.push(
-              `${indent}  const ${pVar} = ${t.archVar}.cols.${rf.colName}[__r];`,
-            );
-            sysLoopLines.push(
-              `${indent}  const ${nVar} = ${coerceExpr(rf.type, rawVal)};`,
-            );
-            sysLoopLines.push(
-              `${indent}  if (${valDiff}) { ${t.archVar}.cols.${rf.colName}__prev[__r] = ${pVar}; ${t.archVar}.cols.${rf.colName}[__r] = ${nVar}; __vm${bit.wordIdx} |= ${bit.bitMask}; __dm_${t.index}_${bit.wordIdx} |= ${bit.bitMask}; }`,
-            );
-          } else {
-            sysLoopLines.push(
-              `${indent}  ${t.archVar}.cols.${rf.colName}[__r] = ${coerceExpr(rf.type, rawVal)};`,
-            );
-          }
-        }
-      } else {
-        const isSub = t.subscribed.has(step.colName!);
-        if (isSub) {
-          const bit = tableColBits.get(t.index)!.get(step.colName!)!;
-          const valDiff = isExactInequalitySafe(step.type!)
-            ? `__prevM !== __nextM`
-            : `!Object.is(__prevM, __nextM)`;
-          sysLoopLines.push(`${indent}  const __prevM = ${t.archVar}.cols.${step.colName}[__r];`);
-          sysLoopLines.push(`${indent}  const __nextM = ${coerceExpr(step.type!, step.sysCode)};`);
-          sysLoopLines.push(
-            `${indent}  if (${valDiff}) { ${t.archVar}.cols.${step.colName}__prev[__r] = __prevM; ${t.archVar}.cols.${step.colName}[__r] = __nextM; __vm${bit.wordIdx} |= ${bit.bitMask}; __dm_${t.index}_${bit.wordIdx} |= ${bit.bitMask}; }`,
-          );
-        } else {
-          sysLoopLines.push(
-            `${indent}  ${t.archVar}.cols.${step.colName}[__r] = ${coerceExpr(step.type!, step.sysCode)};`,
-          );
-        }
-      }
-      sysLoopLines.push(`${indent}}`);
+    const emitSlowMemoUpdate = (step: FlattenedHookStep): AstNode[] => {
+      if (step.deps.length === 0) return [];
+      const cond = emitDepDiffAst(ctx, step.deps, t.index, opDepMasks);
+      return [b.ifStmt(cond, emitMemoStepAst(step, null, () => true))];
     };
 
     // Case B: Surviving row (__st === 2)
-    // 1. Run unguarded views & triggers first (parent runs before evaluating child branches)
+    // 1. Unguarded hooks
     for (const step of seg.hookSteps) {
       if (step.guard) continue;
       if (step.kind === "memo") {
-        emitMemoUpdate(step, "    ");
+        sysLoopBody.push(...emitSlowMemoUpdate(step));
       } else {
-        const cond = emitDepDiff(ctx, step.deps, t.index, opDepMasks);
-        sysLoopLines.push(`    if (${cond}) {`);
-        sysLoopLines.push(`      ${step.sysCode}`);
-        sysLoopLines.push(`    }`);
+        const cond = emitDepDiffAst(ctx, step.deps, t.index, opDepMasks);
+        const effStmts = step.sysStmts
+          ? cloneAst(step.sysStmts)
+          : parseJsStmts(step.sysCode).map((s) => stampLocTree(s, step.loc));
+        sysLoopBody.push(b.ifStmt(cond, effStmts));
       }
     }
 
-    // 2. Evaluate <If> branches owned by this segment BEFORE running guarded child hooks!
-    //    If a branch exits, immediately bump its generation and enqueue its hosts/cleanups
-    //    so multi-pass convergence (including true -> false -> true flips) never loses exits!
+    // 2. <If> branches
     for (const bid of seg.branchIds) {
-      const br = t.branches.find((b) => b.id === bid)!;
-      const pCond = emitGuardCondition(t, br.parentGuard);
-      sysLoopLines.push(`    {`);
-      sysLoopLines.push(`      const __prevBr = cols.${br.id}[__r];`);
-      sysLoopLines.push(`      cols.${br.id}__prev[__r] = __prevBr;`);
-      sysLoopLines.push(
-        `      const __nextBr = (${pCond}) ? ((${br.testSysExpr}) ? 1 : ${br.hasAlternate ? 2 : 0}) : 0;`,
-      );
-      sysLoopLines.push(`      cols.${br.id}[__r] = __nextBr;`);
+      const br = t.branches.find((x) => x.id === bid)!;
+      const pCond = emitGuardConditionAst(t, br.parentGuard);
+      const brBlock: AstNode[] = [
+        b.varDecl("const", "__prevBr", b.idx(b.memberChain("cols", br.id), "__r")),
+        b.exprStmt(b.assign(b.idx(b.memberChain("cols", `${br.id}__prev`), "__r"), b.id("__prevBr"))),
+        b.varDecl(
+          "const",
+          "__nextBr",
+          b.cond(
+            pCond,
+            b.cond(
+              br.testSysAst ? cloneAst(br.testSysAst) : parseJsExpr(br.testSysExpr),
+              b.lit(1),
+              b.lit(br.hasAlternate ? 2 : 0),
+            ),
+            b.lit(0),
+          ),
+        ),
+        b.exprStmt(b.assign(b.idx(b.memberChain("cols", br.id), "__r"), b.id("__nextBr"))),
+      ];
 
-      const emitBranchExit = (st: 1 | 2) => {
+      const emitBranchExitAst = (st: 1 | 2): AstNode => {
         const exitHosts = t.hosts.filter(
           (h) => h.guard?.branchId === br.id && h.guard.state === st,
         );
@@ -877,15 +1149,28 @@ export function emitOperators(ctx: EmitContext): void {
             }
           }
         }
-        sysLoopLines.push(`      if (__prevBr === ${st} && __nextBr !== ${st}) {`);
-        sysLoopLines.push(`        cols.${branchGenCol(br.id, st)}[__r]++;`);
+        const exitBody: AstNode[] = [
+          b.exprStmt(b.update("++", b.idx(b.memberChain("cols", branchGenCol(br.id, st)), "__r"))),
+        ];
         for (const h of exitHosts) {
           if (!hostHasTableCol(t.index, h.colName)) continue;
           if (useTemplateFeature && hostTemplateMemberToRootKey.has(`${t.index}:${h.colName}`)) {
-            sysLoopLines.push(`        cols.${h.colName}[__r] = null;`);
+            exitBody.push(
+              b.exprStmt(b.assign(b.idx(b.memberChain("cols", h.colName), "__r"), b.lit(null))),
+            );
           } else {
-            sysLoopLines.push(
-              `        if (cols.${h.colName}[__r] !== null) { ${t.name}_pendingRemoveHosts.push(cols.${h.colName}[__r]); cols.${h.colName}[__r] = null; }`,
+            exitBody.push(
+              b.ifStmt(
+                b.binary("!==", b.idx(b.memberChain("cols", h.colName), "__r"), b.lit(null)),
+                [
+                  b.exprStmt(
+                    b.call(b.memberChain(`${t.name}_pendingRemoveHosts`, "push"), [
+                      b.idx(b.memberChain("cols", h.colName), "__r"),
+                    ]),
+                  ),
+                  b.exprStmt(b.assign(b.idx(b.memberChain("cols", h.colName), "__r"), b.lit(null))),
+                ],
+              ),
             );
           }
         }
@@ -893,133 +1178,217 @@ export function emitOperators(ctx: EmitContext): void {
           const { ownerSeg, resource: r } = exitResources[idx];
           const w = Math.floor(r.resIdx / 30);
           const bit = 1 << (r.resIdx % 30);
-          sysLoopLines.push(
-            `        if (cols.__resAlive${w}[__r] & ${bit}) { cols.__resAlive${w}[__r] &= ~${bit}; ${ownerSeg.name}_pendingResources.push(${r.resIdx}, __r, cols.${r.colName}[__r]); cols.${r.colName}[__r] = null; }`,
+          exitBody.push(
+            b.ifStmt(
+              b.binary("&", b.idx(b.memberChain("cols", `__resAlive${w}`), "__r"), b.lit(bit)),
+              [
+                b.exprStmt(
+                  b.assign(
+                    b.idx(b.memberChain("cols", `__resAlive${w}`), "__r"),
+                    b.unary("~", b.lit(bit)),
+                    "&=",
+                  ),
+                ),
+                b.exprStmt(
+                  b.call(b.memberChain(`${ownerSeg.name}_pendingResources`, "push"), [
+                    b.lit(r.resIdx),
+                    b.id("__r"),
+                    b.idx(b.memberChain("cols", r.colName), "__r"),
+                  ]),
+                ),
+                b.exprStmt(b.assign(b.idx(b.memberChain("cols", r.colName), "__r"), b.lit(null))),
+              ],
+            ),
           );
         }
-        sysLoopLines.push(`        ${t.name}_hasLifecycle = true;`);
-        sysLoopLines.push(`      }`);
+        exitBody.push(b.exprStmt(b.assign(b.id(`${t.name}_hasLifecycle`), b.lit(true))));
+        return b.ifStmt(
+          b.logical(
+            "&&",
+            b.binary("===", b.id("__prevBr"), b.lit(st)),
+            b.binary("!==", b.id("__nextBr"), b.lit(st)),
+          ),
+          exitBody,
+        );
       };
 
-      emitBranchExit(1);
-      if (br.hasAlternate) emitBranchExit(2);
+      brBlock.push(emitBranchExitAst(1));
+      if (br.hasAlternate) brBlock.push(emitBranchExitAst(2));
 
-      // If entering a branch on this round, run branch init lines (and mark lifecycle for Sink)
-      const bInit = seg.branchInitLines.get(bid);
-      sysLoopLines.push(`      if (__prevBr !== 1 && __nextBr === 1) {`);
-      sysLoopLines.push(`        ${t.name}_hasLifecycle = true;`);
-      if (bInit && bInit.then.length > 0) {
-        for (const l of bInit.then) sysLoopLines.push(`        ${l}`);
-      }
-      sysLoopLines.push(`      }`);
+      const bInit = seg.branchInitStmts.get(bid);
+      brBlock.push(
+        b.ifStmt(
+          b.logical(
+            "&&",
+            b.binary("!==", b.id("__prevBr"), b.lit(1)),
+            b.binary("===", b.id("__nextBr"), b.lit(1)),
+          ),
+          [
+            b.exprStmt(b.assign(b.id(`${t.name}_hasLifecycle`), b.lit(true))),
+            ...(bInit && bInit.then.length > 0 ? cloneAst(bInit.then) : []),
+          ],
+        ),
+      );
       if (br.hasAlternate) {
-        sysLoopLines.push(`      if (__prevBr !== 2 && __nextBr === 2) {`);
-        sysLoopLines.push(`        ${t.name}_hasLifecycle = true;`);
-        if (bInit && bInit.else.length > 0) {
-          for (const l of bInit.else) sysLoopLines.push(`        ${l}`);
-        }
-        sysLoopLines.push(`      }`);
+        brBlock.push(
+          b.ifStmt(
+            b.logical(
+              "&&",
+              b.binary("!==", b.id("__prevBr"), b.lit(2)),
+              b.binary("===", b.id("__nextBr"), b.lit(2)),
+            ),
+            [
+              b.exprStmt(b.assign(b.id(`${t.name}_hasLifecycle`), b.lit(true))),
+              ...(bInit && bInit.else.length > 0 ? cloneAst(bInit.else) : []),
+            ],
+          ),
+        );
       }
-      sysLoopLines.push(`    }`);
+      sysLoopBody.push(b.block(brBlock));
     }
 
-    // 3. Run guarded views & triggers ONLY when the branch was already mounted before this round AND stays mounted
+    // 3. Guarded hooks
     for (const step of seg.hookSteps) {
       if (!step.guard) continue;
       const brId = step.guard.branchId;
       const st = step.guard.state;
-      sysLoopLines.push(
-        `    if (cols.${brId}__prev[__r] === ${st} && cols.${brId}[__r] === ${st}) {`,
+      const inner =
+        step.kind === "memo"
+          ? emitSlowMemoUpdate(step)
+          : [
+              b.ifStmt(
+                emitDepDiffAst(ctx, step.deps, t.index, opDepMasks),
+                step.sysStmts
+                  ? cloneAst(step.sysStmts)
+                  : parseJsStmts(step.sysCode).map((s) => stampLocTree(s, step.loc)),
+              ),
+            ];
+      sysLoopBody.push(
+        b.ifStmt(
+          b.logical(
+            "&&",
+            b.binary("===", b.idx(b.memberChain("cols", `${brId}__prev`), "__r"), b.lit(st)),
+            b.binary("===", b.idx(b.memberChain("cols", brId), "__r"), b.lit(st)),
+          ),
+          inner,
+        ),
       );
-      if (step.kind === "memo") {
-        emitMemoUpdate(step, "      ");
-      } else {
-        const cond = emitDepDiff(ctx, step.deps, t.index, opDepMasks);
-        sysLoopLines.push(`      if (${cond}) {`);
-        sysLoopLines.push(`        ${step.sysCode}`);
-        sysLoopLines.push(`      }`);
-      }
-      sysLoopLines.push(`    }`);
     }
 
-    // 4. Accumulate __hostDirty bits for dynamic sink props in this segment
-    //    (0 code emitted for tables without dynamic sink props!)
+    // 4. Dynamic sink dirty bits
     if (segTracksHostDirty) {
       for (const h of seg.hosts) {
         const dynProps = h.props.filter((p) => Boolean(p.dynamicMeta));
         if (dynProps.length === 0) continue;
-        // Group props sharing identical diff condition + dirty word to avoid redundant diff checks
-        const groups = new Map<string, { cond: string; dirtyCol: string; mask: number }>();
+        const groups = new Map<
+          string,
+          { cond: AstNode; dirtyCol: string; mask: number }
+        >();
         for (const p of dynProps) {
           const m = p.dynamicMeta!;
-          const cond = emitDepDiff(ctx, p.deps, t.index, opDepMasks);
-          const key = `${m.dirtyColName}::${cond}`;
+          const depKey = p.deps
+            .map((d) => `${d.tableIdx}:${d.colName}`)
+            .sort()
+            .join("|");
+          const key = `${m.dirtyColName}::${depKey}`;
           const existing = groups.get(key);
           if (existing) {
             existing.mask |= m.bitMask;
           } else {
-            groups.set(key, { cond, dirtyCol: m.dirtyColName, mask: m.bitMask });
+            groups.set(key, {
+              cond: emitDepDiffAst(ctx, p.deps, t.index, opDepMasks),
+              dirtyCol: m.dirtyColName,
+              mask: m.bitMask,
+            });
           }
         }
+        const groupIfs: AstNode[] = [...groups.values()].map((g) => {
+          const singleBitWord =
+            tableDirtyWordPropCount.get(`${t.index}:${g.dirtyCol}`) === 1;
+          return b.ifStmt(g.cond, [
+            b.exprStmt(
+              singleBitWord
+                ? b.assign(b.idx(b.memberChain(t.archVar, "cols", g.dirtyCol), "__r"), b.lit(1))
+                : b.assign(
+                    b.idx(b.memberChain(t.archVar, "cols", g.dirtyCol), "__r"),
+                    b.lit(g.mask),
+                    "|=",
+                  ),
+            ),
+            b.exprStmt(b.assign(b.id("__segHostDirty"), b.lit(true))),
+          ]);
+        });
         if (!h.guard) {
-          for (const g of groups.values()) {
-            const singleBitWord =
-              tableDirtyWordPropCount.get(`${t.index}:${g.dirtyCol}`) === 1;
-            const markStmt = singleBitWord
-              ? `${t.archVar}.cols.${g.dirtyCol}[__r] = 1;`
-              : `${t.archVar}.cols.${g.dirtyCol}[__r] |= ${g.mask};`;
-            sysLoopLines.push(
-              `    if (${g.cond}) { ${markStmt} __segHostDirty = true; }`,
-            );
-          }
+          sysLoopBody.push(...groupIfs);
         } else {
           const brId = h.guard.branchId;
           const st = h.guard.state;
-          sysLoopLines.push(
-            `    if (cols.${brId}__prev[__r] === ${st} && cols.${brId}[__r] === ${st}) {`,
+          sysLoopBody.push(
+            b.ifStmt(
+              b.logical(
+                "&&",
+                b.binary("===", b.idx(b.memberChain("cols", `${brId}__prev`), "__r"), b.lit(st)),
+                b.binary("===", b.idx(b.memberChain("cols", brId), "__r"), b.lit(st)),
+              ),
+              groupIfs,
+            ),
           );
-          for (const g of groups.values()) {
-            const singleBitWord =
-              tableDirtyWordPropCount.get(`${t.index}:${g.dirtyCol}`) === 1;
-            const markStmt = singleBitWord
-              ? `${t.archVar}.cols.${g.dirtyCol}[__r] = 1;`
-              : `${t.archVar}.cols.${g.dirtyCol}[__r] |= ${g.mask};`;
-            sysLoopLines.push(
-              `      if (${g.cond}) { ${markStmt} __segHostDirty = true; }`,
-            );
-          }
-          sysLoopLines.push(`    }`);
         }
       }
     }
 
-    sysLoopLines.push(`  }`);
-    const hoistedSys = hoistLoopAccesses(sysLoopLines);
-    const finalSysBody = applyCSE(hoistedSys.body, hoistedSys.decls, "    ");
-    // A static component tree can exceed the engine's argument limit for push(...lines).
-    for (const line of hoistedSys.decls) lines.push(line);
-    for (const line of finalSysBody) lines.push(line);
-    for (const w of [...inlineStagedWords].sort((a, b) => a - b)) {
-      lines.push(`  if (__sm${w} !== 0) ${t.name}_stagedColMask${w} |= __sm${w};`);
+    const hoistedSys = hoistLoopAccessesAst([b.forRange("__r", "count", sysLoopBody)]);
+    const finalSysBody = applyParentRowCSEAst(tables, t, hoistedSys.body, hoistedSys.decls);
+    for (const d of hoistedSys.decls) opBody.push(d);
+    for (const s of finalSysBody) opBody.push(s);
+
+    for (const w of [...inlineStagedWords].sort((a, c) => a - c)) {
+      opBody.push(
+        b.ifStmt(
+          b.binary("!==", b.id(`__sm${w}`), b.lit(0)),
+          b.exprStmt(b.assign(b.id(`${t.name}_stagedColMask${w}`), b.id(`__sm${w}`), "|=")),
+        ),
+      );
     }
-    for (const w of [...viewMaskWords].sort((a, b) => a - b)) {
-      lines.push(
-        `  if (__vm${w} !== 0) { ${t.name}_deltaColMask${w} |= __vm${w}; ${t.name}_prevDeltaColMask${w} |= __vm${w}; }`,
+    for (const w of [...viewMaskWords].sort((a, c) => a - c)) {
+      opBody.push(
+        b.ifStmt(b.binary("!==", b.id(`__vm${w}`), b.lit(0)), [
+          b.exprStmt(b.assign(b.id(`${t.name}_deltaColMask${w}`), b.id(`__vm${w}`), "|=")),
+          b.exprStmt(b.assign(b.id(`${t.name}_prevDeltaColMask${w}`), b.id(`__vm${w}`), "|=")),
+        ]),
       );
     }
     if (tableHasRowSel(t) && viewMaskWords.size > 0) {
-      const anyVm = [...viewMaskWords].map((w) => `__vm${w}`).join(" | ");
-      lines.push(`  if ((${anyVm}) !== 0) ${t.name}_deltaSel.markAll();`);
+      const anyVm = b.foldBinary(
+        "|",
+        [...viewMaskWords].map((w) => b.id(`__vm${w}`)),
+      );
+      opBody.push(
+        b.ifStmt(
+          b.binary("!==", anyVm, b.lit(0)),
+          b.exprStmt(b.call(b.memberChain(`${t.name}_deltaSel`, "markAll"))),
+        ),
+      );
     }
     if (segTracksHostDirty) {
       if (segHasSinkSel(seg)) {
-        lines.push(`  if (__segHostDirty) { ${seg.name}_hasHostDirty = true; ${seg.name}_sinkSel.markAll(); }`);
+        opBody.push(
+          b.ifStmt(b.id("__segHostDirty"), [
+            b.exprStmt(b.assign(b.id(`${seg.name}_hasHostDirty`), b.lit(true))),
+            b.exprStmt(b.call(b.memberChain(`${seg.name}_sinkSel`, "markAll"))),
+          ]),
+        );
       } else {
-        lines.push(`  if (__segHostDirty) ${seg.name}_hasHostDirty = true;`);
+        opBody.push(
+          b.ifStmt(
+            b.id("__segHostDirty"),
+            b.exprStmt(b.assign(b.id(`${seg.name}_hasHostDirty`), b.lit(true))),
+          ),
+        );
       }
     }
-    lines.push(`  if (__dirty) scheduleFlush();`);
-    lines.push(`});`);
-    lines.push("");
+    opBody.push(b.ifStmt(b.id("__dirty"), b.exprStmt(b.call("scheduleFlush"))));
+
+    emitter.stmt(b.varDecl("const", dName, b.call("defineOperator", [b.arrow([], opBody)])));
   }
 }

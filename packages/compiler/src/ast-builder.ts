@@ -1,5 +1,6 @@
 import { print } from "esrap";
 import ts from "esrap/languages/ts";
+import { walk } from "estree-walker";
 import { parseSync } from "oxc-parser";
 
 export interface SourceLoc {
@@ -79,6 +80,64 @@ export function attachSourceLocs(
       attachSourceLocs(v, lineIndex, baseOffset, snippetOffset);
     }
   }
+}
+
+const TS_ONLY_PROPS = [
+  "typeAnnotation",
+  "typeParameters",
+  "typeArguments",
+  "returnType",
+  "optional",
+  "definite",
+  "override",
+  "readonly",
+  "accessibility",
+  "decorators",
+  "implements",
+];
+
+const TS_WRAPPER_TYPES = new Set([
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSTypeAssertion",
+  "TSNonNullExpression",
+  "TSInstantiationExpression",
+  "ParenthesizedExpression",
+]);
+
+const TS_REMOVABLE_STMTS = new Set([
+  "TSTypeAliasDeclaration",
+  "TSInterfaceDeclaration",
+  "TSDeclareFunction",
+]);
+
+export function cloneAst<T>(node: T): T {
+  return structuredClone(node);
+}
+
+/**
+ * Clone an oxc-parsed AST node and strip TypeScript-only syntax while preserving
+ * exact original ESTree `loc` on every runtime JS node.
+ */
+export function stripTsFromAst<T extends AstNode>(node: T): T {
+  const cloned = structuredClone(node);
+  return walk(cloned as any, {
+    enter(n: any) {
+      if (TS_REMOVABLE_STMTS.has(n.type)) {
+        this.remove();
+        return;
+      }
+      if (TS_WRAPPER_TYPES.has(n.type) && n.expression) {
+        const inner = n.expression;
+        if (!inner.loc && n.loc) inner.loc = n.loc;
+        this.replace(inner);
+        return;
+      }
+      for (const prop of TS_ONLY_PROPS) {
+        if (prop in n) delete n[prop];
+      }
+    },
+  }) as T;
 }
 
 // ============================================================================
@@ -165,20 +224,41 @@ export const b = {
     };
   },
 
-  binary(operator: string, left: AstNode, right: AstNode): AstNode {
-    return { type: "BinaryExpression", operator, left, right };
+  binary(
+    operator: string,
+    left: AstNode,
+    right: AstNode,
+    loc?: SourceLoc | null,
+  ): AstNode {
+    const node: AstNode = { type: "BinaryExpression", operator, left, right };
+    if (loc) node.loc = loc;
+    return node;
   },
 
   logical(operator: "&&" | "||" | "??", left: AstNode, right: AstNode): AstNode {
     return { type: "LogicalExpression", operator, left, right };
   },
 
-  unary(operator: string, argument: AstNode, prefix = true): AstNode {
-    return { type: "UnaryExpression", operator, argument, prefix };
+  unary(
+    operator: string,
+    argument: AstNode,
+    prefix = true,
+    loc?: SourceLoc | null,
+  ): AstNode {
+    const node: AstNode = { type: "UnaryExpression", operator, argument, prefix };
+    if (loc) node.loc = loc;
+    return node;
   },
 
-  cond(test: AstNode, consequent: AstNode, alternate: AstNode): AstNode {
-    return { type: "ConditionalExpression", test, consequent, alternate };
+  cond(
+    test: AstNode,
+    consequent: AstNode,
+    alternate: AstNode,
+    loc?: SourceLoc | null,
+  ): AstNode {
+    const node: AstNode = { type: "ConditionalExpression", test, consequent, alternate };
+    if (loc) node.loc = loc;
+    return node;
   },
 
   assign(left: AstNode, right: AstNode, operator = "="): AstNode {
@@ -197,14 +277,17 @@ export const b = {
   arrow(
     params: Array<string | AstNode>,
     body: AstNode | AstNode[],
+    loc?: SourceLoc | null,
   ): AstNode {
-    return {
+    const node: AstNode = {
       type: "ArrowFunctionExpression",
       params: params.map((p) => (typeof p === "string" ? b.id(p) : p)),
       body: Array.isArray(body) ? b.block(body) : body,
       expression: !Array.isArray(body) && body.type !== "BlockStatement",
       async: false,
     };
+    if (loc) node.loc = loc;
+    return node;
   },
 
   obj(properties: Array<[string, AstNode]>): AstNode {
@@ -230,8 +313,9 @@ export const b = {
     kind: "const" | "let" | "var",
     name: string | AstNode,
     init?: AstNode | null,
+    loc?: SourceLoc | null,
   ): AstNode {
-    return {
+    const node: AstNode = {
       type: "VariableDeclaration",
       kind,
       declarations: [
@@ -242,6 +326,8 @@ export const b = {
         },
       ],
     };
+    if (loc) node.loc = loc;
+    return node;
   },
 
   exprStmt(expression: AstNode, loc?: SourceLoc | null): AstNode {
@@ -250,8 +336,10 @@ export const b = {
     return node;
   },
 
-  block(body: AstNode[]): AstNode {
-    return { type: "BlockStatement", body };
+  block(body: AstNode[], loc?: SourceLoc | null): AstNode {
+    const node: AstNode = { type: "BlockStatement", body };
+    if (loc) node.loc = loc;
+    return node;
   },
 
   ifStmt(
@@ -287,6 +375,73 @@ export const b = {
       update: b.update("++", b.id(varName)),
       body: b.block(body),
     };
+  },
+
+  forStep(
+    varName: string,
+    endExpr: AstNode,
+    step: number,
+    body: AstNode[],
+  ): AstNode {
+    return {
+      type: "ForStatement",
+      init: b.varDecl("let", varName, b.lit(0)),
+      test: b.binary("<", b.id(varName), endExpr),
+      update: b.assign(b.id(varName), b.lit(step), "+="),
+      body: b.block(body),
+    };
+  },
+
+  forOf(varName: string, iterable: AstNode, body: AstNode[]): AstNode {
+    return {
+      type: "ForOfStatement",
+      left: b.varDecl("const", varName),
+      right: iterable,
+      body: b.block(body),
+      await: false,
+    };
+  },
+
+  whileLoop(test: AstNode, body: AstNode[]): AstNode {
+    return {
+      type: "WhileStatement",
+      test,
+      body: b.block(body),
+    };
+  },
+
+  switchStmt(discriminant: AstNode, cases: AstNode[]): AstNode {
+    return {
+      type: "SwitchStatement",
+      discriminant,
+      cases,
+    };
+  },
+
+  switchCase(test: AstNode | null, consequent: AstNode[]): AstNode {
+    return {
+      type: "SwitchCase",
+      test,
+      consequent,
+    };
+  },
+
+  /** Fold binary operator over 1+ nodes */
+  foldBinary(operator: string, nodes: AstNode[]): AstNode {
+    let acc = nodes[0];
+    for (let i = 1; i < nodes.length; i++) {
+      acc = b.binary(operator, acc, nodes[i]);
+    }
+    return acc;
+  },
+
+  /** Fold logical operator over 1+ nodes */
+  foldLogical(operator: "&&" | "||", nodes: AstNode[]): AstNode {
+    let acc = nodes[0];
+    for (let i = 1; i < nodes.length; i++) {
+      acc = b.logical(operator, acc, nodes[i]);
+    }
+    return acc;
   },
 
   ret(argument?: AstNode | null): AstNode {

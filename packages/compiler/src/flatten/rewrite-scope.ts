@@ -1,8 +1,9 @@
 import {
   hasTopLevelReturn,
   parseSnippetWithOxc,
-  rewriteTopLevelReturnsToBreak,
+  rewriteTopLevelReturnsToBreakAst,
 } from "../ast.js";
+import { b, cloneAst, printExpr, type AstNode } from "../ast-builder.js";
 import type { HostGuardIR } from "../ir.js";
 import {
   rewriteScopeAware,
@@ -43,8 +44,12 @@ export function rewriteInScope(
     localJsPrefix?: string;
     /** Wrap top-level return statements in an IIFE (default true for system mode) */
     wrapEarlyReturn?: boolean;
+    /** Pre-parsed loc-attached AST node from parse.ts (avoids string re-parsing) */
+    sourceAst?: AstNode;
   },
 ): {
+  ast: AstNode;
+  stmts: AstNode[];
   code: string;
   deps: ColumnRef[];
   usesId: boolean;
@@ -92,7 +97,19 @@ export function rewriteInScope(
       nested,
     );
   };
-  const { ast, text, unwrap } = parseSnippetWithOxc(source, kind);
+  const parsed = opts.sourceAst
+    ? {
+        ast: cloneAst(opts.sourceAst),
+        text: source,
+        unwrap: (code: string) => {
+          const t = code.trim();
+          return kind === "body" && t.startsWith("{") && t.endsWith("}")
+            ? t.slice(1, -1).trim()
+            : t;
+        },
+      }
+    : parseSnippetWithOxc(source, kind);
+  const { ast, text, unwrap } = parsed;
   const depsMap = new Map<string, ColumnRef>();
   let usesId = false;
 
@@ -1076,22 +1093,40 @@ export function rewriteInScope(
     },
   });
 
+  let outAst: AstNode = res.ast;
   let code = unwrap(res.code);
   const hasExternalWrite = [...res.writes.values()].some((s) =>
     s.has("external"),
   );
   const shouldWrapReturn = opts.wrapEarlyReturn ?? opts.mode === "system";
-  if (shouldWrapReturn && kind === "body" && hasTopLevelReturn(ast)) {
-    code = rewriteTopLevelReturnsToBreak(code);
+  if (shouldWrapReturn && kind === "body" && hasTopLevelReturn(outAst)) {
+    outAst = rewriteTopLevelReturnsToBreakAst(outAst);
+    code = printExpr(outAst);
   }
+  let stmts: AstNode[] =
+    kind === "body"
+      ? outAst.type === "BlockStatement"
+        ? outAst.body
+        : [outAst]
+      : [b.exprStmt(outAst, outAst.loc)];
   if (opts.mode === "system" && kind === "body") {
     if (hasExternalWrite) {
       usesId = true;
+      stmts = [
+        b.varDecl(
+          "const",
+          "__myGen",
+          b.idx(b.memberChain(scope.table.archVar, "gen"), opts.idVar),
+        ),
+        ...stmts,
+      ];
       code = `const __myGen = ${scope.table.archVar}.gen[${opts.idVar}]; ${code}`;
     }
   }
 
   return {
+    ast: outAst,
+    stmts,
     code,
     deps: [...depsMap.values()],
     usesId,

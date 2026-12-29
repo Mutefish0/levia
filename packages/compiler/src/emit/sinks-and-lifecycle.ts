@@ -1,24 +1,26 @@
 import {
-  branchGenCol,
-  formatColRead,
-  hoistLoopAccesses,
+  b,
+  cloneAst,
+  parseJsExpr,
+  parseJsStmts,
+  type AstNode,
+} from "../ast-builder.js";
+import {
+  hoistLoopAccessesAst,
   type FlattenedHost,
   type FlattenedHostProp,
-  type TableSpec,
 } from "../plan.js";
 import type { EmitContext } from "./types.js";
 import {
-  emitCommittedDiff,
-  emitCommittedWrite,
-  emitGuardCondition,
-  emitHostCreate,
+  emitCommittedDiffAst,
+  emitCommittedWriteAst,
+  emitHostCreateAst,
 } from "./helpers.js";
 
 export function emitSinksAndLifecycle(ctx: EmitContext): void {
   const {
     tables,
     segments,
-    tableDirtyWords,
     tableDirtyWordPropCount,
     tableDirtyWordHostCount,
     segHasDynamicHostProps,
@@ -28,7 +30,7 @@ export function emitSinksAndLifecycle(ctx: EmitContext): void {
   const {
     backend,
     backendCtx,
-    lines,
+    emitter,
     useTemplateFeature,
     tableHasRowSel,
     segHasSinkSel,
@@ -41,12 +43,13 @@ export function emitSinksAndLifecycle(ctx: EmitContext): void {
     tableClearContainerMeta,
   } = ctx.templatePlan;
 
-  // 5. Stage 4a: registerSink (Convergent External Sink Projection: drain pendingRemoveHosts + O(1) skip + committed dedup)
+  // 5. Stage 4a: registerSink (Convergent External Sink Projection) via ESTree AST
   const emittedPendingHostDrain = new Set<number>();
   for (const seg of segments) {
     const t = tables[seg.tableIdx];
     const hasPendingDrain =
-      Boolean(tableHasGuardedHosts.get(t.index)) && !emittedPendingHostDrain.has(t.index);
+      Boolean(tableHasGuardedHosts.get(t.index)) &&
+      !emittedPendingHostDrain.has(t.index);
     if (seg.hosts.length === 0 && !hasPendingDrain) continue;
     if (hasPendingDrain) emittedPendingHostDrain.add(t.index);
 
@@ -54,34 +57,55 @@ export function emitSinksAndLifecycle(ctx: EmitContext): void {
     disposeNames.push(dName);
 
     const segTracksHostDirty = Boolean(segHasDynamicHostProps.get(seg.index));
+    const sinkBody: AstNode[] = [];
 
-    lines.push(`const ${dName} = registerSink(() => {`);
     if (hasPendingDrain) {
-      lines.push(`  if (${t.name}_pendingRemoveHosts.length > 0) {`);
-      lines.push(`    for (let __i = 0; __i < ${t.name}_pendingRemoveHosts.length; __i++) {`);
-      lines.push(`      ${backend.emitRemoveHost(backendCtx, `${t.name}_pendingRemoveHosts[__i]`)}`);
-      lines.push(`    }`);
-      lines.push(`    ${t.name}_pendingRemoveHosts.length = 0;`);
-      lines.push(`  }`);
+      sinkBody.push(
+        b.ifStmt(
+          b.binary(">", b.memberChain(`${t.name}_pendingRemoveHosts`, "length"), b.lit(0)),
+          [
+            b.forRange("__i", b.memberChain(`${t.name}_pendingRemoveHosts`, "length"), [
+              ...parseJsStmts(
+                backend.emitRemoveHost(backendCtx, `${t.name}_pendingRemoveHosts[__i]`),
+              ),
+            ]),
+            b.exprStmt(
+              b.assign(b.memberChain(`${t.name}_pendingRemoveHosts`, "length"), b.lit(0)),
+            ),
+          ],
+        ),
+      );
     }
+
     if (seg.hosts.length === 0) {
-      lines.push(`});`);
-      lines.push("");
+      emitter.stmt(
+        b.varDecl("const", dName, b.call("registerSink", [b.arrow([], sinkBody)])),
+      );
       continue;
     }
-    lines.push(`  const count = ${t.archVar}.count;`);
-    lines.push(`  if (count === 0) return;`);
+
+    sinkBody.push(
+      b.varDecl("const", "count", b.memberChain(t.archVar, "count")),
+      b.ifStmt(b.binary("===", b.id("count"), b.lit(0)), b.ret()),
+    );
     if (segTracksHostDirty) {
-      lines.push(`  if (!${t.name}_hasLifecycle && !${seg.name}_hasHostDirty) return;`);
-      lines.push(`  ${seg.name}_hasHostDirty = false;`);
+      sinkBody.push(
+        b.ifStmt(
+          b.logical(
+            "&&",
+            b.unary("!", b.id(`${t.name}_hasLifecycle`)),
+            b.unary("!", b.id(`${seg.name}_hasHostDirty`)),
+          ),
+          b.ret(),
+        ),
+        b.exprStmt(b.assign(b.id(`${seg.name}_hasHostDirty`), b.lit(false))),
+      );
     } else {
-      lines.push(`  if (!${t.name}_hasLifecycle) return;`);
+      sinkBody.push(b.ifStmt(b.unary("!", b.id(`${t.name}_hasLifecycle`)), b.ret()));
     }
-    const emitDynamicPropCommits = (
-      targetLines: string[],
-      h: FlattenedHost,
-      indent: string,
-    ) => {
+
+    const emitDynamicPropCommitsAst = (h: FlattenedHost): AstNode[] => {
+      const out: AstNode[] = [];
       const byWord = new Map<string, FlattenedHostProp[]>();
       for (const p of h.props) {
         if (!p.dynamicMeta) continue;
@@ -96,98 +120,138 @@ export function emitSinksAndLifecycle(ctx: EmitContext): void {
         let hostMask = 0;
         for (const p of propsInWord) hostMask |= p.dynamicMeta!.bitMask;
 
+        const dColAcc = () => b.idx(b.memberChain(t.archVar, "cols", dCol), "__r");
+
         if (singleBitWord && propsInWord.length === 1) {
           const p = propsInWord[0];
           const m = p.dynamicMeta!;
           const vVar = `__v${m.propIdx}`;
-          targetLines.push(`${indent}if (${t.archVar}.cols.${dCol}[__r] !== 0) {`);
-          targetLines.push(`${indent}  ${t.archVar}.cols.${dCol}[__r] = 0;`);
-          targetLines.push(`${indent}  const ${vVar} = ${p.sysCode};`);
-          targetLines.push(
-            `${indent}  if (${emitCommittedDiff(t, m, vVar)}) { ${emitCommittedWrite(t, m, vVar)} ${backend.emitSetProp(backendCtx, { hostExpr: `${t.archVar}.cols.${h.colName}[__r]`, tag: h.tag, propName: p.propName, valueExpr: vVar, isEvent: p.isEvent, phase: "update" })} }`,
+          const valNode = p.sysAst ? cloneAst(p.sysAst) : parseJsExpr(p.sysCode);
+          if (!valNode.loc && p.loc) valNode.loc = p.loc;
+          out.push(
+            b.ifStmt(b.binary("!==", dColAcc(), b.lit(0)), [
+              b.exprStmt(b.assign(dColAcc(), b.lit(0))),
+              b.varDecl("const", vVar, valNode),
+              b.ifStmt(emitCommittedDiffAst(t, m, b.id(vVar)), [
+                emitCommittedWriteAst(t, m, b.id(vVar), p.loc),
+                ...parseJsStmts(
+                  backend.emitSetProp(backendCtx, {
+                    hostExpr: `${t.archVar}.cols.${h.colName}[__r]`,
+                    tag: h.tag,
+                    propName: p.propName,
+                    valueExpr: vVar,
+                    isEvent: p.isEvent,
+                    phase: "update",
+                  }),
+                ),
+              ]),
+            ]),
           );
-          targetLines.push(`${indent}}`);
           continue;
         }
 
         const hdVar = `__hd_${h.colName}_${dCol}`;
-        targetLines.push(
-          exclusiveHost
-            ? `${indent}const ${hdVar} = ${t.archVar}.cols.${dCol}[__r];`
-            : `${indent}const ${hdVar} = ${t.archVar}.cols.${dCol}[__r] & ${hostMask};`,
+        out.push(
+          b.varDecl(
+            "const",
+            hdVar,
+            exclusiveHost ? dColAcc() : b.binary("&", dColAcc(), b.lit(hostMask)),
+          ),
         );
-        targetLines.push(`${indent}if (${hdVar} !== 0) {`);
-        targetLines.push(
-          exclusiveHost
-            ? `${indent}  ${t.archVar}.cols.${dCol}[__r] = 0;`
-            : `${indent}  ${t.archVar}.cols.${dCol}[__r] &= ~${hostMask};`,
-        );
+        const hdBody: AstNode[] = [
+          b.exprStmt(
+            exclusiveHost
+              ? b.assign(dColAcc(), b.lit(0))
+              : b.assign(dColAcc(), b.unary("~", b.lit(hostMask)), "&="),
+          ),
+        ];
         for (const p of propsInWord) {
           const m = p.dynamicMeta!;
           const vVar = `__v${m.propIdx}`;
-          targetLines.push(`${indent}  if ((${hdVar} & ${m.bitMask}) !== 0) {`);
-          targetLines.push(`${indent}    const ${vVar} = ${p.sysCode};`);
-          targetLines.push(
-            `${indent}    if (${emitCommittedDiff(t, m, vVar)}) { ${emitCommittedWrite(t, m, vVar)} ${backend.emitSetProp(backendCtx, { hostExpr: `${t.archVar}.cols.${h.colName}[__r]`, tag: h.tag, propName: p.propName, valueExpr: vVar, isEvent: p.isEvent, phase: "update" })} }`,
+          const valNode = p.sysAst ? cloneAst(p.sysAst) : parseJsExpr(p.sysCode);
+          if (!valNode.loc && p.loc) valNode.loc = p.loc;
+          hdBody.push(
+            b.ifStmt(
+              b.binary("!==", b.binary("&", b.id(hdVar), b.lit(m.bitMask)), b.lit(0)),
+              [
+                b.varDecl("const", vVar, valNode),
+                b.ifStmt(emitCommittedDiffAst(t, m, b.id(vVar)), [
+                  emitCommittedWriteAst(t, m, b.id(vVar), p.loc),
+                  ...parseJsStmts(
+                    backend.emitSetProp(backendCtx, {
+                      hostExpr: `${t.archVar}.cols.${h.colName}[__r]`,
+                      tag: h.tag,
+                      propName: p.propName,
+                      valueExpr: vVar,
+                      isEvent: p.isEvent,
+                      phase: "update",
+                    }),
+                  ),
+                ]),
+              ],
+            ),
           );
-          targetLines.push(`${indent}  }`);
         }
-        targetLines.push(`${indent}}`);
+        out.push(b.ifStmt(b.binary("!==", b.id(hdVar), b.lit(0)), hdBody));
       }
+      return out;
     };
 
     // Fast steady-state commit path when !hasLifecycle and all dynamic hosts are unguarded!
     const allSegHostsUnguarded = seg.hosts.every((h) => !h.guard);
     const useSinkSel = segHasSinkSel(seg);
     if (segTracksHostDirty && allSegHostsUnguarded) {
-      const fastCommitBody: string[] = [];
-      fastCommitBody.push(`    for (let __r = 0; __r < count; __r++) {`);
-      for (const h of seg.hosts) {
-        if (h.props.some((p) => Boolean(p.dynamicMeta))) {
-          emitDynamicPropCommits(fastCommitBody, h, "      ");
-        }
-      }
-      fastCommitBody.push(`    }`);
-      const hoistedFast = hoistLoopAccesses(fastCommitBody, "    ");
-      lines.push(`  if (!${t.name}_hasLifecycle) {`);
-      if (useSinkSel) {
-        const sparseCommitBody: string[] = [];
-        sparseCommitBody.push(`      for (let __si = 0; __si < __sCnt; __si++) {`);
-        sparseCommitBody.push(`        const __r = __sRows[__si];`);
+      const perRowDyn = (): AstNode[] => {
+        const res: AstNode[] = [];
         for (const h of seg.hosts) {
           if (h.props.some((p) => Boolean(p.dynamicMeta))) {
-            emitDynamicPropCommits(sparseCommitBody, h, "        ");
+            res.push(...emitDynamicPropCommitsAst(h));
           }
         }
-        sparseCommitBody.push(`      }`);
-        const hoistedSparse = hoistLoopAccesses(sparseCommitBody, "      ");
-        lines.push(`    if (!${seg.name}_sinkSel.all) {`);
-        lines.push(`      const __sRows = ${seg.name}_sinkSel.rows;`);
-        lines.push(`      const __sCnt = ${seg.name}_sinkSel.count;`);
-        lines.push(...hoistedSparse.decls);
-        lines.push(...hoistedSparse.body);
-        lines.push(`      ${seg.name}_sinkSel.clear();`);
-        lines.push(`      return;`);
-        lines.push(`    }`);
-      }
-      lines.push(...hoistedFast.decls);
-      lines.push(...hoistedFast.body);
+        return res;
+      };
+      const hoistedFast = hoistLoopAccessesAst([b.forRange("__r", "count", perRowDyn())]);
+      const fastIfBody: AstNode[] = [];
       if (useSinkSel) {
-        lines.push(`    ${seg.name}_sinkSel.clear();`);
+        const hoistedSparse = hoistLoopAccessesAst([
+          b.forRange("__si", "__sCnt", [
+            b.varDecl("const", "__r", b.idx(b.id("__sRows"), "__si")),
+            ...perRowDyn(),
+          ]),
+        ]);
+        fastIfBody.push(
+          b.ifStmt(b.unary("!", b.memberChain(`${seg.name}_sinkSel`, "all")), [
+            b.varDecl("const", "__sRows", b.memberChain(`${seg.name}_sinkSel`, "rows")),
+            b.varDecl("const", "__sCnt", b.memberChain(`${seg.name}_sinkSel`, "count")),
+            ...hoistedSparse.decls,
+            ...hoistedSparse.body,
+            b.exprStmt(b.call(b.memberChain(`${seg.name}_sinkSel`, "clear"))),
+            b.ret(),
+          ]),
+        );
       }
-      lines.push(`    return;`);
-      lines.push(`  }`);
+      fastIfBody.push(...hoistedFast.decls, ...hoistedFast.body);
+      if (useSinkSel) {
+        fastIfBody.push(b.exprStmt(b.call(b.memberChain(`${seg.name}_sinkSel`, "clear"))));
+      }
+      fastIfBody.push(b.ret());
+      sinkBody.push(b.ifStmt(b.unary("!", b.id(`${t.name}_hasLifecycle`)), fastIfBody));
     }
 
-    lines.push(`  const cols = ${t.archVar}.cols;`);
-    lines.push(`  const col___state = cols.__state;`);
+    sinkBody.push(
+      b.varDecl("const", "cols", b.memberChain(t.archVar, "cols")),
+      b.varDecl("const", "col___state", b.memberChain("cols", "__state")),
+    );
     const commitNeedsId = seg.hosts.some((h) =>
       h.props.some((p) => p.sysCode.includes("__id") || p.sysCode.includes("__myGen")),
     );
     if (commitNeedsId) {
-      lines.push(`  const __rowToId = ${t.archVar}.rowToId;`);
-      lines.push(`  const __gen = ${t.archVar}.gen;`);
+      sinkBody.push(
+        b.varDecl("const", "__rowToId", b.memberChain(t.archVar, "rowToId")),
+        b.varDecl("const", "__gen", b.memberChain(t.archVar, "gen")),
+      );
     }
+
     const clearMeta =
       seg.index === t.segmentIndices[0]
         ? tableClearContainerMeta.get(t.index)
@@ -195,143 +259,223 @@ export function emitSinksAndLifecycle(ctx: EmitContext): void {
     if (clearMeta) {
       const pTable = tables[clearMeta.parentTableIdx];
       const rCol0 = clearMeta.rootHostCols[0];
-      lines.push(`  let __clearedAll = false;`);
-      lines.push(`  if (${pTable.archVar}.count === 1) {`);
-      lines.push(`    let __hasDel = false;`);
-      lines.push(`    let __allMountedDel = true;`);
-      lines.push(`    for (let __r = 0; __r < count; __r++) {`);
-      lines.push(`      if (col___state[__r] === 3) { __hasDel = true; }`);
-      lines.push(`      else if (cols.${rCol0}[__r] !== null) { __allMountedDel = false; break; }`);
-      lines.push(`    }`);
-      lines.push(`    if (__hasDel && __allMountedDel) {`);
-      lines.push(`      const __pHost = ${pTable.archVar}.cols.${clearMeta.parentHostCol}[0];`);
-      lines.push(`      if (__pHost !== null) { ${backend.emitClearChildren!(backendCtx, "__pHost")} }`);
-      lines.push(`      __clearedAll = true;`);
-      lines.push(`    }`);
-      lines.push(`  }`);
+      sinkBody.push(
+        b.varDecl("let", "__clearedAll", b.lit(false)),
+        b.ifStmt(b.binary("===", b.memberChain(pTable.archVar, "count"), b.lit(1)), [
+          b.varDecl("let", "__hasDel", b.lit(false)),
+          b.varDecl("let", "__allMountedDel", b.lit(true)),
+          b.forRange("__r", "count", [
+            b.ifStmt(
+              b.binary("===", b.idx(b.id("col___state"), "__r"), b.lit(3)),
+              [b.exprStmt(b.assign(b.id("__hasDel"), b.lit(true)))],
+              b.ifStmt(
+                b.binary("!==", b.idx(b.memberChain("cols", rCol0), "__r"), b.lit(null)),
+                [b.exprStmt(b.assign(b.id("__allMountedDel"), b.lit(false))), b.brk()],
+              ),
+            ),
+          ]),
+          b.ifStmt(b.logical("&&", b.id("__hasDel"), b.id("__allMountedDel")), [
+            b.varDecl(
+              "const",
+              "__pHost",
+              b.idx(b.memberChain(pTable.archVar, "cols", clearMeta.parentHostCol), 0),
+            ),
+            b.ifStmt(
+              b.binary("!==", b.id("__pHost"), b.lit(null)),
+              parseJsStmts(backend.emitClearChildren!(backendCtx, "__pHost")),
+            ),
+            b.exprStmt(b.assign(b.id("__clearedAll"), b.lit(true))),
+          ]),
+        ]),
+      );
     }
+
     const batchPlan =
       backend.planCommitBatch?.(backendCtx, {
         scopeId: seg.name,
         isLoop: t.isLoop,
         hasDynamicOrder: Boolean(tableHasGuardedHosts.get(t.index)),
       }) ?? null;
-    if (batchPlan) {
-      lines.push(...batchPlan.beforeLoop);
+    if (batchPlan && batchPlan.beforeLoop.length > 0) {
+      sinkBody.push(...parseJsStmts(batchPlan.beforeLoop.join("\n")));
     }
-    const commitLoopLines: string[] = [];
-    commitLoopLines.push(`  for (let __r = 0; __r < count; __r++) {`);
+
+    const commitLoopBody: AstNode[] = [];
     if (commitNeedsId) {
-      commitLoopLines.push(`    const __id = __rowToId[__r];`);
-      commitLoopLines.push(`    const __myGen = __gen[__id];`);
+      commitLoopBody.push(
+        b.varDecl("const", "__id", b.idx(b.id("__rowToId"), "__r")),
+        b.varDecl("const", "__myGen", b.idx(b.id("__gen"), "__id")),
+      );
     }
-    commitLoopLines.push(`    if (col___state[__r] === 3) {`);
-    if (clearMeta) {
-      commitLoopLines.push(`      if (!__clearedAll) {`);
-    }
-    const delIndent = clearMeta ? "        " : "      ";
+
+    const delStmts: AstNode[] = [];
     if (batchPlan?.flushStmt) {
-      commitLoopLines.push(`${delIndent}${batchPlan.flushStmt}`);
+      delStmts.push(...parseJsStmts(batchPlan.flushStmt));
     }
     for (const h of seg.hosts) {
       if (!hostHasTableCol(t.index, h.colName)) continue;
       if (useTemplateFeature && hostTemplateMemberToRootKey.has(`${t.index}:${h.colName}`)) {
-        commitLoopLines.push(`${delIndent}${t.archVar}.cols.${h.colName}[__r] = null;`);
+        delStmts.push(
+          b.exprStmt(b.assign(b.idx(b.memberChain(t.archVar, "cols", h.colName), "__r"), b.lit(null))),
+        );
       } else {
-        commitLoopLines.push(`${delIndent}if (${t.archVar}.cols.${h.colName}[__r] !== null) { ${backend.emitRemoveHost(backendCtx, `${t.archVar}.cols.${h.colName}[__r]`)} ${t.archVar}.cols.${h.colName}[__r] = null; }`);
+        delStmts.push(
+          b.ifStmt(
+            b.binary("!==", b.idx(b.memberChain(t.archVar, "cols", h.colName), "__r"), b.lit(null)),
+            [
+              ...parseJsStmts(
+                backend.emitRemoveHost(backendCtx, `${t.archVar}.cols.${h.colName}[__r]`),
+              ),
+              b.exprStmt(
+                b.assign(b.idx(b.memberChain(t.archVar, "cols", h.colName), "__r"), b.lit(null)),
+              ),
+            ],
+          ),
+        );
       }
     }
-    if (clearMeta) {
-      commitLoopLines.push(`      }`);
-    }
-    commitLoopLines.push(`      continue;`);
-    commitLoopLines.push(`    }`);
+    commitLoopBody.push(
+      b.ifStmt(b.binary("===", b.idx(b.id("col___state"), "__r"), b.lit(3)), [
+        ...(clearMeta ? [b.ifStmt(b.unary("!", b.id("__clearedAll")), delStmts)] : delStmts),
+        b.cont(),
+      ]),
+    );
 
     for (const h of seg.hosts) {
       const isTmplMember =
         useTemplateFeature && hostTemplateMemberToRootKey.has(`${t.index}:${h.colName}`);
       if (isTmplMember) {
         if (h.props.some((p) => Boolean(p.dynamicMeta))) {
-          commitLoopLines.push(`    if (${t.archVar}.cols.${h.colName}[__r] !== null) {`);
-          emitDynamicPropCommits(commitLoopLines, h, "      ");
-          commitLoopLines.push(`    }`);
+          commitLoopBody.push(
+            b.ifStmt(
+              b.binary("!==", b.idx(b.memberChain(t.archVar, "cols", h.colName), "__r"), b.lit(null)),
+              emitDynamicPropCommitsAst(h),
+            ),
+          );
         }
         continue;
       }
+      const hostColAcc = () => b.idx(b.memberChain(t.archVar, "cols", h.colName), "__r");
+      const hasDyn = h.props.some((p) => Boolean(p.dynamicMeta));
       if (!h.guard) {
-        commitLoopLines.push(`    if (${t.archVar}.cols.${h.colName}[__r] === null) {`);
-        commitLoopLines.push(...emitHostCreate(ctx, t, h, "commit", "      ", batchPlan?.batchVar));
-        if (h.props.some((p) => Boolean(p.dynamicMeta))) {
-          commitLoopLines.push(`    } else {`);
-          emitDynamicPropCommits(commitLoopLines, h, "      ");
-        }
-        commitLoopLines.push(`    }`);
+        commitLoopBody.push(
+          b.ifStmt(
+            b.binary("===", hostColAcc(), b.lit(null)),
+            emitHostCreateAst(ctx, t, h, "commit", batchPlan?.batchVar),
+            hasDyn ? emitDynamicPropCommitsAst(h) : null,
+          ),
+        );
       } else {
         const brId = h.guard.branchId;
         const st = h.guard.state;
         const tmplForRoot = hostTemplatesByRootKey.get(`${t.index}:${h.colName}`);
-        commitLoopLines.push(`    if (cols.${brId}[__r] === ${st}) {`);
-        commitLoopLines.push(`      if (${t.archVar}.cols.${h.colName}[__r] === null) {`);
-        commitLoopLines.push(...emitHostCreate(ctx, t, h, "commit", "        ", batchPlan?.batchVar));
-        if (h.props.some((p) => Boolean(p.dynamicMeta))) {
-          commitLoopLines.push(`      } else {`);
-          emitDynamicPropCommits(commitLoopLines, h, "        ");
-        }
-        commitLoopLines.push(`      }`);
-        commitLoopLines.push(`    } else if (${t.archVar}.cols.${h.colName}[__r] !== null) {`);
+        const removeAltBody: AstNode[] = [];
         if (batchPlan?.flushStmt) {
-          commitLoopLines.push(`      ${batchPlan.flushStmt}`);
+          removeAltBody.push(...parseJsStmts(batchPlan.flushStmt));
         }
-        commitLoopLines.push(`      ${backend.emitRemoveHost(backendCtx, `${t.archVar}.cols.${h.colName}[__r]`)}`);
-        commitLoopLines.push(`      ${t.archVar}.cols.${h.colName}[__r] = null;`);
+        removeAltBody.push(
+          ...parseJsStmts(
+            backend.emitRemoveHost(backendCtx, `${t.archVar}.cols.${h.colName}[__r]`),
+          ),
+          b.exprStmt(b.assign(hostColAcc(), b.lit(null))),
+        );
         if (tmplForRoot) {
           for (const ns of tmplForRoot.nodes) {
             if (ns.host.colName !== h.colName && ns.needsCol) {
-              commitLoopLines.push(`      ${t.archVar}.cols.${ns.host.colName}[__r] = null;`);
+              removeAltBody.push(
+                b.exprStmt(
+                  b.assign(
+                    b.idx(b.memberChain(t.archVar, "cols", ns.host.colName), "__r"),
+                    b.lit(null),
+                  ),
+                ),
+              );
             }
           }
         }
-        commitLoopLines.push(`    }`);
+        commitLoopBody.push(
+          b.ifStmt(
+            b.binary("===", b.idx(b.memberChain("cols", brId), "__r"), b.lit(st)),
+            [
+              b.ifStmt(
+                b.binary("===", hostColAcc(), b.lit(null)),
+                emitHostCreateAst(ctx, t, h, "commit", batchPlan?.batchVar),
+                hasDyn ? emitDynamicPropCommitsAst(h) : null,
+              ),
+            ],
+            b.ifStmt(b.binary("!==", hostColAcc(), b.lit(null)), removeAltBody),
+          ),
+        );
       }
     }
 
-    commitLoopLines.push(`  }`);
-    const hoistedCommit = hoistLoopAccesses(commitLoopLines);
-    lines.push(...hoistedCommit.decls);
-    lines.push(...hoistedCommit.body);
-    if (batchPlan) {
-      lines.push(...batchPlan.afterLoop);
+    const hoistedCommit = hoistLoopAccessesAst([b.forRange("__r", "count", commitLoopBody)]);
+    sinkBody.push(...hoistedCommit.decls, ...hoistedCommit.body);
+    if (batchPlan && batchPlan.afterLoop.length > 0) {
+      sinkBody.push(...parseJsStmts(batchPlan.afterLoop.join("\n")));
     }
     if (useSinkSel) {
-      lines.push(`  ${seg.name}_sinkSel.clear();`);
+      sinkBody.push(b.exprStmt(b.call(b.memberChain(`${seg.name}_sinkSel`, "clear"))));
     }
+
     const topLevelSwapHosts =
       t.isLoop && seg.index === t.segmentIndices[0] && backend.emitSwapHosts
         ? t.hosts.filter((h) => !h.parentHostCol)
         : [];
     if (topLevelSwapHosts.length > 0) {
-      lines.push(`  if (${t.name}_pendingSwaps.length > 0) {`);
-      lines.push(`    for (let __i = 0; __i < ${t.name}_pendingSwaps.length; __i += 2) {`);
-      lines.push(`      const __eA = ${t.name}_pendingSwaps[__i];`);
-      lines.push(`      const __eB = ${t.name}_pendingSwaps[__i + 1];`);
-      lines.push(`      if (${t.archVar}.alive[__eA] !== 0 && ${t.archVar}.alive[__eB] !== 0) {`);
-      lines.push(`        const __rA = ${t.archVar}.idToRow[__eA];`);
-      lines.push(`        const __rB = ${t.archVar}.idToRow[__eB];`);
-      lines.push(`        if (cols.__state[__rA] === 2 && cols.__state[__rB] === 2) {`);
-      for (const h of topLevelSwapHosts) {
-        lines.push(`          if (cols.${h.colName}[__rA] !== null && cols.${h.colName}[__rB] !== null) ${backend.emitSwapHosts!(backendCtx, `cols.${h.colName}[__rA]`, `cols.${h.colName}[__rB]`)}`);
-      }
-      lines.push(`        }`);
-      lines.push(`      }`);
-      lines.push(`    }`);
-      lines.push(`    ${t.name}_pendingSwaps.length = 0;`);
-      lines.push(`  }`);
+      sinkBody.push(
+        b.ifStmt(b.binary(">", b.memberChain(`${t.name}_pendingSwaps`, "length"), b.lit(0)), [
+          b.forStep("__i", b.memberChain(`${t.name}_pendingSwaps`, "length"), 2, [
+            b.varDecl("const", "__eA", b.idx(b.id(`${t.name}_pendingSwaps`), "__i")),
+            b.varDecl(
+              "const",
+              "__eB",
+              b.idx(b.id(`${t.name}_pendingSwaps`), b.binary("+", b.id("__i"), b.lit(1))),
+            ),
+            b.ifStmt(
+              b.logical(
+                "&&",
+                b.binary("!==", b.idx(b.memberChain(t.archVar, "alive"), "__eA"), b.lit(0)),
+                b.binary("!==", b.idx(b.memberChain(t.archVar, "alive"), "__eB"), b.lit(0)),
+              ),
+              [
+                b.varDecl("const", "__rA", b.idx(b.memberChain(t.archVar, "idToRow"), "__eA")),
+                b.varDecl("const", "__rB", b.idx(b.memberChain(t.archVar, "idToRow"), "__eB")),
+                b.ifStmt(
+                  b.logical(
+                    "&&",
+                    b.binary("===", b.idx(b.memberChain("cols", "__state"), "__rA"), b.lit(2)),
+                    b.binary("===", b.idx(b.memberChain("cols", "__state"), "__rB"), b.lit(2)),
+                  ),
+                  topLevelSwapHosts.map((h) =>
+                    b.ifStmt(
+                      b.logical(
+                        "&&",
+                        b.binary("!==", b.idx(b.memberChain("cols", h.colName), "__rA"), b.lit(null)),
+                        b.binary("!==", b.idx(b.memberChain("cols", h.colName), "__rB"), b.lit(null)),
+                      ),
+                      parseJsStmts(
+                        backend.emitSwapHosts!(
+                          backendCtx,
+                          `cols.${h.colName}[__rA]`,
+                          `cols.${h.colName}[__rB]`,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ]),
+          b.exprStmt(b.assign(b.memberChain(`${t.name}_pendingSwaps`, "length"), b.lit(0))),
+        ]),
+      );
     }
-    lines.push(`});`);
-    lines.push("");
+
+    emitter.stmt(b.varDecl("const", dName, b.call("registerSink", [b.arrow([], sinkBody)])));
   }
 
-  // 6. Stage 4b: registerFinalizer (in exact operator segment order, zero-closure LIFO dispose, O(1) skip when idle!)
+  // 6. Stage 4b: registerFinalizer via ESTree AST
   for (const seg of segments) {
     const t = tables[seg.tableIdx];
     if (seg.resources.length === 0) continue;
@@ -339,108 +483,189 @@ export function emitSinksAndLifecycle(ctx: EmitContext): void {
     disposeNames.push(dName);
 
     const hasPendingResources = Boolean(segHasGuardedResources.get(seg.index));
+    const finBody: AstNode[] = [];
 
-    lines.push(`const ${dName} = registerFinalizer(() => {`);
     if (hasPendingResources) {
       const guardedInSeg = seg.resources.filter((r) => Boolean(r.guard));
-      lines.push(`  if (${seg.name}_pendingResources.length > 0) {`);
-      lines.push(`    for (let __i = 0; __i < ${seg.name}_pendingResources.length; __i += 3) {`);
-      lines.push(`      const __resIdx = ${seg.name}_pendingResources[__i];`);
-      lines.push(`      const __r = ${seg.name}_pendingResources[__i + 1];`);
-      lines.push(`      const __resVal = ${seg.name}_pendingResources[__i + 2];`);
-      for (let gi = 0; gi < guardedInSeg.length; gi++) {
+      let chain: AstNode | null = null;
+      for (let gi = guardedInSeg.length - 1; gi >= 0; gi--) {
         const r = guardedInSeg[gi];
-        const kw = gi === 0 ? "if" : "} else if";
-        lines.push(`      ${kw} (__resIdx === ${r.resIdx}) {`);
+        const branchBody: AstNode[] = [];
         if (r.disposeUsesId) {
-          lines.push(`        const __id = ${t.archVar}.rowToId[__r];`);
+          branchBody.push(
+            b.varDecl("const", "__id", b.idx(b.memberChain(t.archVar, "rowToId"), "__r")),
+          );
         }
         if (r.disposeParam) {
-          lines.push(`        const ${r.disposeParam} = __resVal;`);
+          branchBody.push(b.varDecl("const", r.disposeParam, b.id("__resVal")));
         }
-        lines.push(`        ${r.disposeCode}`);
+        branchBody.push(
+          ...(r.disposeStmts ? cloneAst(r.disposeStmts) : parseJsStmts(r.disposeCode)),
+        );
+        chain = b.ifStmt(
+          b.binary("===", b.id("__resIdx"), b.lit(r.resIdx)),
+          branchBody,
+          chain,
+        );
       }
-      lines.push(`      }`);
-      lines.push(`    }`);
-      lines.push(`    ${seg.name}_pendingResources.length = 0;`);
-      lines.push(`  }`);
+      finBody.push(
+        b.ifStmt(
+          b.binary(">", b.memberChain(`${seg.name}_pendingResources`, "length"), b.lit(0)),
+          [
+            b.forStep("__i", b.memberChain(`${seg.name}_pendingResources`, "length"), 3, [
+              b.varDecl("const", "__resIdx", b.idx(b.id(`${seg.name}_pendingResources`), "__i")),
+              b.varDecl(
+                "const",
+                "__r",
+                b.idx(b.id(`${seg.name}_pendingResources`), b.binary("+", b.id("__i"), b.lit(1))),
+              ),
+              b.varDecl(
+                "const",
+                "__resVal",
+                b.idx(b.id(`${seg.name}_pendingResources`), b.binary("+", b.id("__i"), b.lit(2))),
+              ),
+              ...(chain ? [chain] : []),
+            ]),
+            b.exprStmt(
+              b.assign(b.memberChain(`${seg.name}_pendingResources`, "length"), b.lit(0)),
+            ),
+          ],
+        ),
+      );
     }
-    lines.push(`  if (!${t.name}_hasLifecycle) return;`);
-    lines.push(`  const count = ${t.archVar}.count;`);
-    lines.push(`  const cols = ${t.archVar}.cols;`);
+
     const anyDisposeUsesId = seg.resources.some((r) => r.disposeUsesId);
-    lines.push(`  for (let __r = 0; __r < count; __r++) {`);
-    lines.push(`    if (cols.__state[__r] !== 3) continue;`);
+    const loopBody: AstNode[] = [
+      b.ifStmt(
+        b.binary("!==", b.idx(b.memberChain("cols", "__state"), "__r"), b.lit(3)),
+        b.cont(),
+      ),
+    ];
     if (anyDisposeUsesId) {
-      lines.push(`    const __id = ${t.archVar}.rowToId[__r];`);
+      loopBody.push(
+        b.varDecl("const", "__id", b.idx(b.memberChain(t.archVar, "rowToId"), "__r")),
+      );
     }
     for (let ri = seg.resources.length - 1; ri >= 0; ri--) {
       const r = seg.resources[ri];
       const w = Math.floor(r.resIdx / 30);
       const bit = 1 << (r.resIdx % 30);
-      lines.push(`    if (cols.__resAlive${w}[__r] & ${bit}) {`);
-      lines.push(`      cols.__resAlive${w}[__r] &= ~${bit};`);
-      lines.push(`      const __resVal = cols.${r.colName}[__r]; cols.${r.colName}[__r] = null;`);
-      lines.push(`      {`);
+      const innerBlock: AstNode[] = [];
       if (r.disposeParam) {
-        lines.push(`        const ${r.disposeParam} = __resVal;`);
+        innerBlock.push(b.varDecl("const", r.disposeParam, b.id("__resVal")));
       }
-      lines.push(`        ${r.disposeCode}`);
-      lines.push(`      }`);
-      lines.push(`    }`);
+      innerBlock.push(
+        ...(r.disposeStmts ? cloneAst(r.disposeStmts) : parseJsStmts(r.disposeCode)),
+      );
+      loopBody.push(
+        b.ifStmt(
+          b.binary("&", b.idx(b.memberChain("cols", `__resAlive${w}`), "__r"), b.lit(bit)),
+          [
+            b.exprStmt(
+              b.assign(
+                b.idx(b.memberChain("cols", `__resAlive${w}`), "__r"),
+                b.unary("~", b.lit(bit)),
+                "&=",
+              ),
+            ),
+            b.varDecl("const", "__resVal", b.idx(b.memberChain("cols", r.colName), "__r")),
+            b.exprStmt(b.assign(b.idx(b.memberChain("cols", r.colName), "__r"), b.lit(null))),
+            b.block(innerBlock),
+          ],
+        ),
+      );
     }
-    lines.push(`  }`);
-    lines.push(`});`);
-    lines.push("");
+
+    finBody.push(
+      b.ifStmt(b.unary("!", b.id(`${t.name}_hasLifecycle`)), b.ret()),
+      b.varDecl("const", "count", b.memberChain(t.archVar, "count")),
+      b.varDecl("const", "cols", b.memberChain(t.archVar, "cols")),
+      b.forRange("__r", "count", loopBody),
+    );
+
+    emitter.stmt(b.varDecl("const", dName, b.call("registerFinalizer", [b.arrow([], finBody)])));
   }
 
-  // 7. Stage 4c: registerCompact (Swap-Delete physical compaction, O(1) skip when no lifecycle!)
+  // 7. Stage 4c: registerCompact via ESTree AST
   for (const t of tables) {
     const dName = `__dispose_compact_${t.index}`;
     disposeNames.push(dName);
-    lines.push(`const ${dName} = registerCompact(() => {`);
-    lines.push(`  if (!${t.name}_hasLifecycle) return;`);
-    lines.push(`  ${t.name}_hasLifecycle = false;`);
-    lines.push(`  const cols = ${t.archVar}.cols;`);
-    lines.push(`  let toFree = null;`);
-    lines.push(`  const __stCol = cols.__state;`);
-    lines.push(`  const __cnt = ${t.archVar}.count;`);
-    lines.push(`  for (let __r = 0; __r < __cnt; __r++) {`);
-    lines.push(`    if (__stCol[__r] === 3) {`);
-    lines.push(`      if (toFree === null) toFree = [];`);
-    lines.push(`      toFree.push(${t.archVar}.rowToId[__r]);`);
-    lines.push(`    }`);
-    lines.push(`  }`);
-    lines.push(`  if (toFree !== null) {`);
-    lines.push(`    if (toFree.length === __cnt) {`);
-    lines.push(`      ${t.archVar}.reset();`);
+
+    const resetBody: AstNode[] = [b.exprStmt(b.call(b.memberChain(t.archVar, "reset")))];
     if (t.isLoop) {
-      lines.push(`      ${t.name}_itemToEntity.clear();`);
+      resetBody.push(b.exprStmt(b.call(b.memberChain(`${t.name}_itemToEntity`, "clear"))));
     }
-    lines.push(`    } else {`);
-    lines.push(`      for (let i = 0; i < toFree.length; i++) {`);
-    if (t.isLoop) {
-      lines.push(`        const __fid = toFree[i];`);
-      lines.push(`        const __fr = ${t.archVar}.idToRow[__fid];`);
-      lines.push(`        const __itemId = cols.__listItemId[__fr];`);
-      lines.push(`        if (${t.name}_itemToEntity.get(__itemId) === __fid) ${t.name}_itemToEntity.delete(__itemId);`);
-      lines.push(`        ${t.archVar}.free(__fid);`);
-    } else {
-      lines.push(`        ${t.archVar}.free(toFree[i]);`);
-    }
-    lines.push(`      }`);
-    lines.push(`    }`);
+    const freeLoopBody: AstNode[] = t.isLoop
+      ? [
+          b.varDecl("const", "__fid", b.idx(b.id("toFree"), "i")),
+          b.varDecl("const", "__fr", b.idx(b.memberChain(t.archVar, "idToRow"), "__fid")),
+          b.varDecl("const", "__itemId", b.idx(b.memberChain("cols", "__listItemId"), "__fr")),
+          b.ifStmt(
+            b.binary(
+              "===",
+              b.call(b.memberChain(`${t.name}_itemToEntity`, "get"), [b.id("__itemId")]),
+              b.id("__fid"),
+            ),
+            b.exprStmt(
+              b.call(b.memberChain(`${t.name}_itemToEntity`, "delete"), [b.id("__itemId")]),
+            ),
+          ),
+          b.exprStmt(b.call(b.memberChain(t.archVar, "free"), [b.id("__fid")])),
+        ]
+      : [b.exprStmt(b.call(b.memberChain(t.archVar, "free"), [b.idx(b.id("toFree"), "i")]))];
+
+    const toFreeIfBody: AstNode[] = [
+      b.ifStmt(
+        b.binary("===", b.memberChain("toFree", "length"), b.id("__cnt")),
+        resetBody,
+        [b.forRange("i", b.memberChain("toFree", "length"), freeLoopBody)],
+      ),
+    ];
     if (tableHasRowSel(t)) {
-      lines.push(`    ${t.name}_deltaSel.markAll();`);
+      toFreeIfBody.push(b.exprStmt(b.call(b.memberChain(`${t.name}_deltaSel`, "markAll"))));
     }
-    lines.push(`  }`);
+
+    const compactBody: AstNode[] = [
+      b.ifStmt(b.unary("!", b.id(`${t.name}_hasLifecycle`)), b.ret()),
+      b.exprStmt(b.assign(b.id(`${t.name}_hasLifecycle`), b.lit(false))),
+      b.varDecl("const", "cols", b.memberChain(t.archVar, "cols")),
+      b.varDecl("let", "toFree", b.lit(null)),
+      b.varDecl("const", "__stCol", b.memberChain("cols", "__state")),
+      b.varDecl("const", "__cnt", b.memberChain(t.archVar, "count")),
+      b.forRange("__r", "__cnt", [
+        b.ifStmt(b.binary("===", b.idx(b.id("__stCol"), "__r"), b.lit(3)), [
+          b.ifStmt(
+            b.binary("===", b.id("toFree"), b.lit(null)),
+            b.exprStmt(b.assign(b.id("toFree"), b.arr([]))),
+          ),
+          b.exprStmt(
+            b.call(b.memberChain("toFree", "push"), [
+              b.idx(b.memberChain(t.archVar, "rowToId"), "__r"),
+            ]),
+          ),
+        ]),
+      ]),
+      b.ifStmt(b.binary("!==", b.id("toFree"), b.lit(null)), toFreeIfBody),
+    ];
+
     if (t.branches.length > 0) {
-      lines.push(`  const __postCnt = ${t.archVar}.count;`);
+      compactBody.push(b.varDecl("const", "__postCnt", b.memberChain(t.archVar, "count")));
       for (const br of t.branches) {
-        lines.push(`  for (let __r = 0; __r < __postCnt; __r++) cols.${br.id}__prev[__r] = cols.${br.id}[__r];`);
+        compactBody.push(
+          b.forRange("__r", "__postCnt", [
+            b.exprStmt(
+              b.assign(
+                b.idx(b.memberChain("cols", `${br.id}__prev`), "__r"),
+                b.idx(b.memberChain("cols", br.id), "__r"),
+              ),
+            ),
+          ]),
+        );
       }
     }
-    lines.push(`});`);
-    lines.push("");
+
+    emitter.stmt(
+      b.varDecl("const", dName, b.call("registerCompact", [b.arrow([], compactBody)])),
+    );
   }
 }

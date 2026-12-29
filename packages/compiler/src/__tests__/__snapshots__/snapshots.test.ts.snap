@@ -67,7 +67,7 @@ const __dispose_stage_0 = registerStagingCommit(() => {
   Counter_deltaColMask0 = __sm0;
   Counter_prevDeltaColMask0 = __sm0;
 
-  if (((__sm0 | __sync0)) === 0) return;
+  if ((__sm0 | __sync0) === 0) return;
 
   const count = Counter_Table.count;
 
@@ -123,7 +123,7 @@ const __dispose_op_0 = defineOperator(() => {
       for (let __r = 0; __r < count; __r++) {
         if (__l0[__r] !== __l1[__r]) {
           const __prevM0 = __l2[__r];
-          const __nextM0 = ((__l1[__r] * 2) | 0);
+          const __nextM0 = __l1[__r] * 2 | 0;
 
           if (__prevM0 !== __nextM0) {
             __l3[__r] = __prevM0;
@@ -183,7 +183,7 @@ const __dispose_op_0 = defineOperator(() => {
 
     if (__st === 1) {
       {
-        const __v = ((0) | 0);
+        const __v = 0 | 0;
 
         __l0[__r] = __v;
         __l1[__r] = __v;
@@ -192,7 +192,7 @@ const __dispose_op_0 = defineOperator(() => {
       }
 
       {
-        const __v = ((__l0[__r] * 2) | 0);
+        const __v = __l0[__r] * 2 | 0;
 
         __l3[__r] = __v;
 
@@ -210,9 +210,9 @@ const __dispose_op_0 = defineOperator(() => {
       continue;
     }
 
-    if (((__dm_0_0 & 1) !== 0) && (__l2[__r] !== __l0[__r])) {
+    if ((__dm_0_0 & 1) !== 0 && __l2[__r] !== __l0[__r]) {
       const __prevM = __l3[__r];
-      const __nextM = ((__l0[__r] * 2) | 0);
+      const __nextM = __l0[__r] * 2 | 0;
 
       if (__prevM !== __nextM) {
         __l4[__r] = __prevM;
@@ -222,11 +222,11 @@ const __dispose_op_0 = defineOperator(() => {
       }
     }
 
-    if (((__dm_0_0 & 2) !== 0) && (__l4[__r] !== __l3[__r])) {
+    if ((__dm_0_0 & 2) !== 0 && __l4[__r] !== __l3[__r]) {
       __l7[__r](__l3[__r]);
     }
 
-    if (((__dm_0_0 & 2) !== 0) && (__l4[__r] !== __l3[__r])) {
+    if ((__dm_0_0 & 2) !== 0 && __l4[__r] !== __l3[__r]) {
       __l8[__r] = 1;
       __segHostDirty = true;
     }
@@ -392,7 +392,7 @@ export function Counter(props) {
     const cols = Counter_Table.cols;
 
     {
-      const __v = ((0) | 0);
+      const __v = 0 | 0;
 
       Counter_Table.cols.count[__r] = __v;
       Counter_Table.cols.count__next[__r] = __v;
@@ -401,7 +401,7 @@ export function Counter(props) {
     }
 
     {
-      const __v = ((Counter_Table.cols.count[__r] * 2) | 0);
+      const __v = Counter_Table.cols.count[__r] * 2 | 0;
 
       Counter_Table.cols.doubled[__r] = __v;
 
@@ -557,7 +557,7 @@ const __dispose_stage_0 = registerStagingCommit(() => {
   App_deltaColMask0 = __sm0;
   App_prevDeltaColMask0 = __sm0;
 
-  if (((__sm0 | __sync0)) === 0) return;
+  if ((__sm0 | __sync0) === 0) return;
 
   const count = App_Table.count;
 
@@ -624,7 +624,7 @@ const __dispose_mutations = registerRowMutations(() => {
       App_List0_itemToEntity.set(__item.id, __eid);
       App_List0_Table.cols.__parentId[__cr] = __pid;
       App_List0_Table.cols.__listItemId[__cr] = __item.id;
-      App_List0_Table.cols.__item_tag[__cr] = ((__item.tag) | 0);
+      App_List0_Table.cols.__item_tag[__cr] = (__item.tag) | 0;
       App_List0_Table.cols.__state[__cr] = 1;
       App_List0_hasLifecycle = true;
     }
@@ -682,7 +682,7 @@ const __dispose_mutations = registerRowMutations(() => {
       App_List1_itemToEntity.set(__item.id, __eid);
       App_List1_Table.cols.__parentId[__cr] = __pid;
       App_List1_Table.cols.__listItemId[__cr] = __item.id;
-      App_List1_Table.cols.__item_tag[__cr] = ((__item.tag) | 0);
+      App_List1_Table.cols.__item_tag[__cr] = (__item.tag) | 0;
       App_List1_Table.cols.__state[__cr] = 1;
       App_List1_hasLifecycle = true;
     }
@@ -724,7 +724,7 @@ const __dispose_op_0 = defineOperator(() => {
 
     if (__st === 1) {
       {
-        const __v = ((0) | 0);
+        const __v = 0 | 0;
 
         __l0[__r] = __v;
         __l1[__r] = __v;
@@ -1053,7 +1053,10 @@ const __dispose_sink_1 = registerSink(() => {
 
     if (__l0[__r] === null) {
       const __pRow = __l1[__l2[__r]];
-      const __h = createHost(undefined, { before: __pRow >= 0 ? __l3[__pRow] : null });
+
+      const __h = createHost(undefined, {
+        before: __pRow >= 0 ? (__l3[__pRow] ?? undefined) : undefined
+      });
 
       setHostProp(__h, "kind", "card");
       setHostProp(__h, "tag", __l4[__r]);
@@ -1071,7 +1074,9 @@ const __dispose_sink_1 = registerSink(() => {
         const __rB = App_List0_Table.idToRow[__eB];
 
         if (cols.__state[__rA] === 2 && cols.__state[__rB] === 2) {
-          if (cols.c0_host0[__rA] !== null && cols.c0_host0[__rB] !== null) swapHosts(cols.c0_host0[__rA], cols.c0_host0[__rB]);
+          if (cols.c0_host0[__rA] !== null && cols.c0_host0[__rB] !== null) {
+            swapHosts(cols.c0_host0[__rA], cols.c0_host0[__rB]);
+          }
         }
       }
     }
@@ -1149,7 +1154,9 @@ const __dispose_sink_3 = registerSink(() => {
         const __rB = App_List1_Table.idToRow[__eB];
 
         if (cols.__state[__rA] === 2 && cols.__state[__rB] === 2) {
-          if (cols.c2_host0[__rA] !== null && cols.c2_host0[__rB] !== null) swapHosts(cols.c2_host0[__rA], cols.c2_host0[__rB]);
+          if (cols.c2_host0[__rA] !== null && cols.c2_host0[__rB] !== null) {
+            swapHosts(cols.c2_host0[__rA], cols.c2_host0[__rB]);
+          }
         }
       }
     }
@@ -1344,7 +1351,7 @@ export function App(props) {
     const cols = App_Table.cols;
 
     {
-      const __v = ((0) | 0);
+      const __v = 0 | 0;
 
       App_Table.cols.tick[__r] = __v;
       App_Table.cols.tick__next[__r] = __v;
@@ -1383,7 +1390,7 @@ export function App(props) {
       App_List0_itemToEntity.set(__item.id, __id);
       App_List0_Table.cols.__parentId[__r] = __pid;
       App_List0_Table.cols.__listItemId[__r] = __item.id;
-      App_List0_Table.cols.__item_tag[__r] = ((__item.tag) | 0);
+      App_List0_Table.cols.__item_tag[__r] = (__item.tag) | 0;
       App_List0_Table.cols.__state[__r] = 1;
     }
   }
@@ -1404,7 +1411,13 @@ export function App(props) {
     }
 
     {
-      const __h = createHost();
+      const __pRow = App_Table.idToRow[App_List0_Table.cols.__parentId[__r]];
+
+      const __h = createHost(undefined, {
+        before: __pRow >= 0
+          ? (App_Table.cols.c1_host0[__pRow] ?? undefined)
+          : undefined
+      });
 
       setHostProp(__h, "kind", "card");
       setHostProp(__h, "tag", App_List0_Table.cols.__item_tag[__r]);
@@ -1453,7 +1466,7 @@ export function App(props) {
       App_List1_itemToEntity.set(__item.id, __id);
       App_List1_Table.cols.__parentId[__r] = __pid;
       App_List1_Table.cols.__listItemId[__r] = __item.id;
-      App_List1_Table.cols.__item_tag[__r] = ((__item.tag) | 0);
+      App_List1_Table.cols.__item_tag[__r] = (__item.tag) | 0;
       App_List1_Table.cols.__state[__r] = 1;
     }
   }

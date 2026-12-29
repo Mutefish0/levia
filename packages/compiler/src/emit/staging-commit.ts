@@ -1,8 +1,5 @@
-import {
-  isExactInequalitySafe,
-  type ColBitInfo,
-  type TableSpec,
-} from "../plan.js";
+import { b, type AstNode } from "../ast-builder.js";
+import type { ColBitInfo } from "../plan.js";
 import type { EmitContext } from "./types.js";
 
 export function emitStagingCommit(ctx: EmitContext): void {
@@ -12,84 +9,92 @@ export function emitStagingCommit(ctx: EmitContext): void {
     tableMaskWordCounts,
     tableSubscribedMasks,
   } = ctx.optimized;
-  const { lines, tableHasRowSel, disposeNames } = ctx;
+  const { emitter, tableHasRowSel, disposeNames } = ctx;
 
   // 2. Stage 1: registerStagingCommit (L1 Column Bitmap + M3 Sparse Column Jump Table + M4 L2 Row Selection)
   const SPARSE_STAGE_WORD_THRESHOLD = 8;
 
-  // Reusable single-column staging/sync loop emitter (supports both full-table scan and L2 Selection Vector)
   function emitSingleColCommit(
     c: ColBitInfo,
     mode: "write" | "sync",
-    ind: string,
-    out: string[],
     useRowSel: boolean,
     wordIdx: number,
-  ): void {
-    out.push(`${ind}const c_${c.colName} = cols.${c.colName};`);
+  ): AstNode[] {
+    const out: AstNode[] = [];
+    const curVar = `c_${c.colName}`;
+    const nextVar = `c_${c.colName}__next`;
+    const prevVar = `c_${c.colName}__prev`;
+
+    const syncPrevStmt = () =>
+      b.exprStmt(b.assign(b.idx(b.id(prevVar), "__r"), b.idx(b.id(curVar), "__r")));
+    const copyNextStmt = () =>
+      b.exprStmt(b.assign(b.idx(b.id(curVar), "__r"), b.idx(b.id(nextVar), "__r")));
+
+    const emitSelOrFull = (
+      selVar: string,
+      idxVar: string,
+      rowsVar: string,
+      cntVar: string,
+      perRowStmts: AstNode[],
+    ): AstNode =>
+      b.ifStmt(
+        b.unary("!", b.memberChain(selVar, "all")),
+        [
+          b.varDecl("const", rowsVar, b.memberChain(selVar, "rows")),
+          b.varDecl("const", cntVar, b.memberChain(selVar, "count")),
+          b.forRange(idxVar, cntVar, [
+            b.varDecl("const", "__r", b.idx(b.id(rowsVar), idxVar)),
+            ...perRowStmts,
+          ]),
+        ],
+        [b.forRange("__r", "count", perRowStmts)],
+      );
+
+    out.push(b.varDecl("const", curVar, b.memberChain("cols", c.colName)));
     if (mode === "write") {
-      out.push(`${ind}const c_${c.colName}__next = cols.${c.colName}__next;`);
+      out.push(b.varDecl("const", nextVar, b.memberChain("cols", `${c.colName}__next`)));
       if (c.subscribed) {
-        out.push(`${ind}const c_${c.colName}__prev = cols.${c.colName}__prev;`);
+        out.push(b.varDecl("const", prevVar, b.memberChain("cols", `${c.colName}__prev`)));
         if (useRowSel) {
-          // If this column ALSO changed in the previous step and current write is sparse,
-          // sync prev=curr for the previous step's dirty rows first to prevent ghost triggers!
-          out.push(`${ind}if ((__sync${wordIdx} & ${c.bitMask}) !== 0 && !__writeSel.all) {`);
-          out.push(`${ind}  if (!__syncSel.all) {`);
-          out.push(`${ind}    const __sr = __syncSel.rows; const __sc = __syncSel.count;`);
-          out.push(`${ind}    for (let __si = 0; __si < __sc; __si++) { const __r = __sr[__si]; c_${c.colName}__prev[__r] = c_${c.colName}[__r]; }`);
-          out.push(`${ind}  } else {`);
-          out.push(`${ind}    for (let __r = 0; __r < count; __r++) c_${c.colName}__prev[__r] = c_${c.colName}[__r];`);
-          out.push(`${ind}  }`);
-          out.push(`${ind}}`);
-          out.push(`${ind}if (!__writeSel.all) {`);
-          out.push(`${ind}  const __wr = __writeSel.rows; const __wc = __writeSel.count;`);
-          out.push(`${ind}  for (let __wi = 0; __wi < __wc; __wi++) {`);
-          out.push(`${ind}    const __r = __wr[__wi];`);
-          out.push(`${ind}    c_${c.colName}__prev[__r] = c_${c.colName}[__r];`);
-          out.push(`${ind}    c_${c.colName}[__r] = c_${c.colName}__next[__r];`);
-          out.push(`${ind}  }`);
-          out.push(`${ind}} else {`);
-          out.push(`${ind}  for (let __r = 0; __r < count; __r++) {`);
-          out.push(`${ind}    c_${c.colName}__prev[__r] = c_${c.colName}[__r];`);
-          out.push(`${ind}    c_${c.colName}[__r] = c_${c.colName}__next[__r];`);
-          out.push(`${ind}  }`);
-          out.push(`${ind}}`);
+          out.push(
+            b.ifStmt(
+              b.logical(
+                "&&",
+                b.binary(
+                  "!==",
+                  b.binary("&", b.id(`__sync${wordIdx}`), b.lit(c.bitMask)),
+                  b.lit(0),
+                ),
+                b.unary("!", b.memberChain("__writeSel", "all")),
+              ),
+              [emitSelOrFull("__syncSel", "__si", "__sr", "__sc", [syncPrevStmt()])],
+            ),
+          );
+          out.push(
+            emitSelOrFull("__writeSel", "__wi", "__wr", "__wc", [
+              syncPrevStmt(),
+              copyNextStmt(),
+            ]),
+          );
         } else {
-          out.push(`${ind}for (let __r = 0; __r < count; __r++) {`);
-          out.push(`${ind}  c_${c.colName}__prev[__r] = c_${c.colName}[__r];`);
-          out.push(`${ind}  c_${c.colName}[__r] = c_${c.colName}__next[__r];`);
-          out.push(`${ind}}`);
+          out.push(b.forRange("__r", "count", [syncPrevStmt(), copyNextStmt()]));
         }
       } else {
         if (useRowSel) {
-          out.push(`${ind}if (!__writeSel.all) {`);
-          out.push(`${ind}  const __wr = __writeSel.rows; const __wc = __writeSel.count;`);
-          out.push(`${ind}  for (let __wi = 0; __wi < __wc; __wi++) { const __r = __wr[__wi]; c_${c.colName}[__r] = c_${c.colName}__next[__r]; }`);
-          out.push(`${ind}} else {`);
-          out.push(`${ind}  for (let __r = 0; __r < count; __r++) c_${c.colName}[__r] = c_${c.colName}__next[__r];`);
-          out.push(`${ind}}`);
+          out.push(emitSelOrFull("__writeSel", "__wi", "__wr", "__wc", [copyNextStmt()]));
         } else {
-          out.push(`${ind}for (let __r = 0; __r < count; __r++) {`);
-          out.push(`${ind}  c_${c.colName}[__r] = c_${c.colName}__next[__r];`);
-          out.push(`${ind}}`);
+          out.push(b.forRange("__r", "count", [copyNextStmt()]));
         }
       }
     } else {
-      out.push(`${ind}const c_${c.colName}__prev = cols.${c.colName}__prev;`);
+      out.push(b.varDecl("const", prevVar, b.memberChain("cols", `${c.colName}__prev`)));
       if (useRowSel) {
-        out.push(`${ind}if (!__syncSel.all) {`);
-        out.push(`${ind}  const __sr = __syncSel.rows; const __sc = __syncSel.count;`);
-        out.push(`${ind}  for (let __si = 0; __si < __sc; __si++) { const __r = __sr[__si]; c_${c.colName}__prev[__r] = c_${c.colName}[__r]; }`);
-        out.push(`${ind}} else {`);
-        out.push(`${ind}  for (let __r = 0; __r < count; __r++) c_${c.colName}__prev[__r] = c_${c.colName}[__r];`);
-        out.push(`${ind}}`);
+        out.push(emitSelOrFull("__syncSel", "__si", "__sr", "__sc", [syncPrevStmt()]));
       } else {
-        out.push(`${ind}for (let __r = 0; __r < count; __r++) {`);
-        out.push(`${ind}  c_${c.colName}__prev[__r] = c_${c.colName}[__r];`);
-        out.push(`${ind}}`);
+        out.push(b.forRange("__r", "count", [syncPrevStmt()]));
       }
     }
+    return out;
   }
 
   for (const t of tables) {
@@ -101,43 +106,68 @@ export function emitStagingCommit(ctx: EmitContext): void {
     const dName = `__dispose_stage_${t.index}`;
     disposeNames.push(dName);
 
-    lines.push(`const ${dName} = registerStagingCommit(() => {`);
-    const anyParts: string[] = [];
+    const body: AstNode[] = [];
+    const anyParts: AstNode[] = [];
+
     for (let w = 0; w < wordCounts.totalWords; w++) {
       const hasBase = w < wordCounts.baseWords;
       const smVar = `__sm${w}`;
       const syncVar = `__sync${w}`;
       if (hasBase) {
-        lines.push(`  const ${smVar} = ${t.name}_stagedColMask${w};`);
-        lines.push(`  ${t.name}_stagedColMask${w} = 0;`);
+        body.push(b.varDecl("const", smVar, b.id(`${t.name}_stagedColMask${w}`)));
+        body.push(b.exprStmt(b.assign(b.id(`${t.name}_stagedColMask${w}`), b.lit(0))));
       } else {
-        lines.push(`  const ${smVar} = 0;`);
+        body.push(b.varDecl("const", smVar, b.lit(0)));
       }
       if (subMasks[w] !== 0) {
-        lines.push(`  const ${syncVar} = ${t.name}_prevDeltaColMask${w} & ${subMasks[w]};`);
+        body.push(
+          b.varDecl(
+            "const",
+            syncVar,
+            b.binary("&", b.id(`${t.name}_prevDeltaColMask${w}`), b.lit(subMasks[w])),
+          ),
+        );
       } else {
-        lines.push(`  const ${syncVar} = 0;`);
+        body.push(b.varDecl("const", syncVar, b.lit(0)));
       }
-      lines.push(`  ${t.name}_deltaColMask${w} = ${smVar};`);
-      lines.push(`  ${t.name}_prevDeltaColMask${w} = ${smVar};`);
-      anyParts.push(subMasks[w] !== 0 ? `(${smVar} | ${syncVar})` : smVar);
+      body.push(b.exprStmt(b.assign(b.id(`${t.name}_deltaColMask${w}`), b.id(smVar))));
+      body.push(b.exprStmt(b.assign(b.id(`${t.name}_prevDeltaColMask${w}`), b.id(smVar))));
+      anyParts.push(
+        subMasks[w] !== 0 ? b.binary("|", b.id(smVar), b.id(syncVar)) : b.id(smVar),
+      );
     }
+
+    const anyZero = b.binary("===", b.foldBinary("|", anyParts), b.lit(0));
     if (useRowSel) {
-      lines.push(
-        `  if ((${anyParts.join(" | ")}) === 0) { if (${t.name}_deltaSel.all || ${t.name}_deltaSel.count !== 0) ${t.name}_deltaSel.clear(); return; }`,
+      body.push(
+        b.ifStmt(anyZero, [
+          b.ifStmt(
+            b.logical(
+              "||",
+              b.memberChain(`${t.name}_deltaSel`, "all"),
+              b.binary("!==", b.memberChain(`${t.name}_deltaSel`, "count"), b.lit(0)),
+            ),
+            b.exprStmt(b.call(b.memberChain(`${t.name}_deltaSel`, "clear"))),
+          ),
+          b.ret(),
+        ]),
       );
-      lines.push(`  const count = ${t.archVar}.count;`);
-      lines.push(
-        `  if (count === 0) { ${t.name}_stagedSel.clear(); ${t.name}_deltaSel.clear(); return; }`,
+      body.push(b.varDecl("const", "count", b.memberChain(t.archVar, "count")));
+      body.push(
+        b.ifStmt(b.binary("===", b.id("count"), b.lit(0)), [
+          b.exprStmt(b.call(b.memberChain(`${t.name}_stagedSel`, "clear"))),
+          b.exprStmt(b.call(b.memberChain(`${t.name}_deltaSel`, "clear"))),
+          b.ret(),
+        ]),
       );
-      lines.push(`  const __syncSel = ${t.name}_deltaSel;`);
-      lines.push(`  const __writeSel = ${t.name}_stagedSel;`);
+      body.push(b.varDecl("const", "__syncSel", b.id(`${t.name}_deltaSel`)));
+      body.push(b.varDecl("const", "__writeSel", b.id(`${t.name}_stagedSel`)));
     } else {
-      lines.push(`  if ((${anyParts.join(" | ")}) === 0) return;`);
-      lines.push(`  const count = ${t.archVar}.count;`);
-      lines.push(`  if (count === 0) return;`);
+      body.push(b.ifStmt(anyZero, b.ret()));
+      body.push(b.varDecl("const", "count", b.memberChain(t.archVar, "count")));
+      body.push(b.ifStmt(b.binary("===", b.id("count"), b.lit(0)), b.ret()));
     }
-    lines.push(`  const cols = ${t.archVar}.cols;`);
+    body.push(b.varDecl("const", "cols", b.memberChain(t.archVar, "cols")));
 
     for (let w = 0; w < wordCounts.totalWords; w++) {
       const colsInWord = [...colBits.values()].filter(
@@ -146,71 +176,92 @@ export function emitStagingCommit(ctx: EmitContext): void {
       if (colsInWord.length === 0) continue;
 
       if (colsInWord.length >= SPARSE_STAGE_WORD_THRESHOLD) {
-        // M3 Sparse Column Jump Table: O(changedColsInWord) via w & -w + Math.clz32
-        const wordInitExpr =
+        const wordInit: AstNode =
           w < wordCounts.baseWords
             ? subMasks[w] !== 0
-              ? `__sm${w} | __sync${w}`
-              : `__sm${w}`
-            : `__sync${w}`;
-        lines.push(`  {`);
-        lines.push(`    let __w = ${wordInitExpr};`);
-        lines.push(`    while (__w !== 0) {`);
-        lines.push(`      const __bit = __w & -__w;`);
-        lines.push(`      __w ^= __bit;`);
-        lines.push(`      switch (31 - Math.clz32(__bit)) {`);
-        for (const c of colsInWord) {
+              ? b.binary("|", b.id(`__sm${w}`), b.id(`__sync${w}`))
+              : b.id(`__sm${w}`)
+            : b.id(`__sync${w}`);
+        const cases: AstNode[] = colsInWord.map((c) => {
           const bitPos = 31 - Math.clz32(c.bitMask);
-          lines.push(`        case ${bitPos}: {`);
+          let caseStmts: AstNode[];
           if (!c.isView && c.subscribed) {
-            lines.push(`          if ((__sm${w} & ${c.bitMask}) !== 0) {`);
-            emitSingleColCommit(c, "write", "            ", lines, useRowSel, w);
-            lines.push(`          } else {`);
-            emitSingleColCommit(c, "sync", "            ", lines, useRowSel, w);
-            lines.push(`          }`);
+            caseStmts = [
+              b.ifStmt(
+                b.binary("!==", b.binary("&", b.id(`__sm${w}`), b.lit(c.bitMask)), b.lit(0)),
+                emitSingleColCommit(c, "write", useRowSel, w),
+                emitSingleColCommit(c, "sync", useRowSel, w),
+              ),
+            ];
           } else if (!c.isView) {
-            emitSingleColCommit(c, "write", "          ", lines, useRowSel, w);
+            caseStmts = emitSingleColCommit(c, "write", useRowSel, w);
           } else {
-            emitSingleColCommit(c, "sync", "          ", lines, useRowSel, w);
+            caseStmts = emitSingleColCommit(c, "sync", useRowSel, w);
           }
-          lines.push(`          break;`);
-          lines.push(`        }`);
-        }
-        lines.push(`      }`);
-        lines.push(`    }`);
-        lines.push(`  }`);
+          return b.switchCase(b.lit(bitPos), [b.block([...caseStmts, b.brk()])]);
+        });
+        body.push(
+          b.block([
+            b.varDecl("let", "__w", wordInit),
+            b.whileLoop(b.binary("!==", b.id("__w"), b.lit(0)), [
+              b.varDecl("const", "__bit", b.binary("&", b.id("__w"), b.unary("-", b.id("__w")))),
+              b.exprStmt(b.assign(b.id("__w"), b.id("__bit"), "^=")),
+              b.switchStmt(
+                b.binary("-", b.lit(31), b.call(b.memberChain("Math", "clz32"), [b.id("__bit")])),
+                cases,
+              ),
+            ]),
+          ]),
+        );
       } else {
-        const needWordGuard = wordCounts.totalWords > 1;
-        const ind = needWordGuard ? "    " : "  ";
-        if (needWordGuard) {
-          lines.push(`  if ((__sm${w} | __sync${w}) !== 0) {`);
-        }
+        const wordStmts: AstNode[] = [];
         for (const c of colsInWord) {
           if (!c.isView) {
-            lines.push(`${ind}if ((__sm${w} & ${c.bitMask}) !== 0) {`);
-            emitSingleColCommit(c, "write", `${ind}  `, lines, useRowSel, w);
-            if (c.subscribed) {
-              lines.push(`${ind}} else if ((__sync${w} & ${c.bitMask}) !== 0) {`);
-              emitSingleColCommit(c, "sync", `${ind}  `, lines, useRowSel, w);
-            }
-            lines.push(`${ind}}`);
+            const alt = c.subscribed
+              ? b.ifStmt(
+                  b.binary("!==", b.binary("&", b.id(`__sync${w}`), b.lit(c.bitMask)), b.lit(0)),
+                  emitSingleColCommit(c, "sync", useRowSel, w),
+                )
+              : null;
+            wordStmts.push(
+              b.ifStmt(
+                b.binary("!==", b.binary("&", b.id(`__sm${w}`), b.lit(c.bitMask)), b.lit(0)),
+                emitSingleColCommit(c, "write", useRowSel, w),
+                alt,
+              ),
+            );
           } else if (c.subscribed) {
-            lines.push(`${ind}if ((__sync${w} & ${c.bitMask}) !== 0) {`);
-            emitSingleColCommit(c, "sync", `${ind}  `, lines, useRowSel, w);
-            lines.push(`${ind}}`);
+            wordStmts.push(
+              b.ifStmt(
+                b.binary("!==", b.binary("&", b.id(`__sync${w}`), b.lit(c.bitMask)), b.lit(0)),
+                emitSingleColCommit(c, "sync", useRowSel, w),
+              ),
+            );
           }
         }
-        if (needWordGuard) {
-          lines.push(`  }`);
+        if (wordCounts.totalWords > 1) {
+          body.push(
+            b.ifStmt(
+              b.binary("!==", b.binary("|", b.id(`__sm${w}`), b.id(`__sync${w}`)), b.lit(0)),
+              wordStmts,
+            ),
+          );
+        } else {
+          body.push(...wordStmts);
         }
       }
     }
+
     if (useRowSel) {
-      lines.push(`  __syncSel.clear();`);
-      lines.push(`  ${t.name}_deltaSel = __writeSel;`);
-      lines.push(`  ${t.name}_stagedSel = __syncSel;`);
+      body.push(
+        b.exprStmt(b.call(b.memberChain("__syncSel", "clear"))),
+        b.exprStmt(b.assign(b.id(`${t.name}_deltaSel`), b.id("__writeSel"))),
+        b.exprStmt(b.assign(b.id(`${t.name}_stagedSel`), b.id("__syncSel"))),
+      );
     }
-    lines.push(`});`);
-    lines.push("");
+
+    emitter.stmt(
+      b.varDecl("const", dName, b.call("registerStagingCommit", [b.arrow([], body)])),
+    );
   }
 }

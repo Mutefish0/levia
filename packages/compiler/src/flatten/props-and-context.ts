@@ -4,6 +4,7 @@ import {
   findMemberCall,
   isAtomicExpression,
 } from "../ast.js";
+import { parseJsStmts } from "../ast-builder.js";
 import type {
   ContextProviderIR,
   HostGuardIR,
@@ -504,7 +505,7 @@ export function resolveChildPropBinding(
           frozenCtx.table.staticCols.add(frozenCol);
           const bucket = getInitBucket(frozenCtx.seg, frozenCtx.guard);
           const initStmt = `${frozenCtx.table.archVar}.cols.${frozenCol}[__r] = ${sysSnapshotExpr};`;
-          bucket.splice(frozenCtx.insertAt, 0, initStmt);
+          bucket.splice(frozenCtx.insertAt, 0, ...parseJsStmts(initStmt));
         }
         return makeRowAccessExpr(
           frozenCtx.table.index,

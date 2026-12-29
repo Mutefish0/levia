@@ -1,9 +1,16 @@
-import { branchGenCol, coerceExpr } from "../plan.js";
+import {
+  b,
+  cloneAst,
+  parseJsExpr,
+  parseJsStmts,
+  type AstNode,
+} from "../ast-builder.js";
+import { coerceExpr } from "../plan.js";
 import type { EmitContext } from "./types.js";
 import {
-  emitAncestorIdCopies,
-  emitGuardCondition,
-  emitHostCreate,
+  emitAncestorIdCopiesAst,
+  emitGuardConditionAst,
+  emitHostCreateAst,
 } from "./helpers.js";
 
 export function emitMountAndExports(ctx: EmitContext): void {
@@ -18,76 +25,163 @@ export function emitMountAndExports(ctx: EmitContext): void {
     segHasGuardedResources,
     tableMaskWordCounts,
   } = ctx.optimized;
-  const { lines, useTemplateFeature, tableHasRowSel, disposeNames } = ctx;
+  const { emitter, useTemplateFeature, tableHasRowSel, disposeNames } = ctx;
   const { hostTemplateMemberToRootKey } = ctx.templatePlan;
 
   // 8. Mount function for entry component (synchronous initial mount in exact segment order!)
-  const fnArgs = rootComp.propsParam ? rootComp.propsParam : "";
-  ctx.pushLine(`export function ${rootComp.name}(${fnArgs}) {`, rootComp.loc);
-  lines.push(`  const __rootId = ${rootTable.archVar}.alloc();`);
-  lines.push(`  const __rootRow = ${rootTable.archVar}.idToRow[__rootId];`);
-  lines.push(`  const __rootGen = ${rootTable.archVar}.gen[__rootId];`);
+  const mountBody: AstNode[] = [
+    b.varDecl("const", "__rootId", b.call(b.memberChain(rootTable.archVar, "alloc"))),
+    b.varDecl(
+      "const",
+      "__rootRow",
+      b.idx(b.memberChain(rootTable.archVar, "idToRow"), "__rootId"),
+    ),
+    b.varDecl(
+      "const",
+      "__rootGen",
+      b.idx(b.memberChain(rootTable.archVar, "gen"), "__rootId"),
+    ),
+  ];
+
   for (let w = 0; w < (tableDirtyWords.get(rootTable.index) ?? 0); w++) {
-    lines.push(`  ${rootTable.archVar}.cols.__hostDirty${w}[__rootRow] = 0;`);
+    mountBody.push(
+      b.exprStmt(
+        b.assign(
+          b.idx(b.memberChain(rootTable.archVar, "cols", `__hostDirty${w}`), "__rootRow"),
+          b.lit(0),
+        ),
+      ),
+    );
   }
   if (rootComp.propsParam) {
     const pPrefix = `__static_${rootComp.propsParam}$`;
     for (const colName of rootTable.staticCols) {
       if (colName.startsWith(pPrefix)) {
         const propKey = colName.slice(pPrefix.length);
-        lines.push(
-          `  ${rootTable.archVar}.cols.${colName}[__rootRow] = ${rootComp.propsParam}.${propKey};`,
+        mountBody.push(
+          b.exprStmt(
+            b.assign(
+              b.idx(b.memberChain(rootTable.archVar, "cols", colName), "__rootRow"),
+              b.memberChain(rootComp.propsParam, propKey),
+            ),
+          ),
         );
       }
     }
   }
-  lines.push(`  let __rootHost = null;`);
+  mountBody.push(b.varDecl("let", "__rootHost", b.lit(null)));
+
+  const emitSegInitAndBranches = (
+    seg: (typeof segments)[number],
+    t: (typeof tables)[number],
+    out: AstNode[],
+  ): void => {
+    if (seg.initStmts.length > 0) {
+      out.push(...cloneAst(seg.initStmts));
+    }
+    for (const bid of seg.branchIds) {
+      const br = t.branches.find((x) => x.id === bid)!;
+      const pCond = emitGuardConditionAst(t, br.parentGuard);
+      out.push(
+        b.exprStmt(
+          b.assign(
+            b.idx(b.memberChain("cols", br.id), "__r"),
+            b.cond(
+              pCond,
+              b.cond(
+                br.testMountAst ? cloneAst(br.testMountAst) : parseJsExpr(br.testMountExpr),
+                b.lit(1),
+                b.lit(br.hasAlternate ? 2 : 0),
+              ),
+              b.lit(0),
+            ),
+          ),
+        ),
+      );
+      out.push(
+        b.exprStmt(
+          b.assign(
+            b.idx(b.memberChain("cols", `${br.id}__prev`), "__r"),
+            b.idx(b.memberChain("cols", br.id), "__r"),
+          ),
+        ),
+      );
+      const bInit = seg.branchInitStmts.get(bid);
+      if (bInit && bInit.then.length > 0) {
+        out.push(
+          b.ifStmt(
+            b.binary("===", b.idx(b.memberChain("cols", br.id), "__r"), b.lit(1)),
+            cloneAst(bInit.then),
+          ),
+        );
+      }
+      if (bInit && bInit.else.length > 0) {
+        out.push(
+          b.ifStmt(
+            b.binary("===", b.idx(b.memberChain("cols", br.id), "__r"), b.lit(2)),
+            cloneAst(bInit.else),
+          ),
+        );
+      }
+    }
+  };
 
   // Walk segments in fixed BFS order for initial synchronous mount!
+  let emittedRootReturnLoc = false;
   for (const seg of segments) {
     const t = tables[seg.tableIdx];
     if (!t.isLoop) {
-      lines.push(`  {`);
-      lines.push(`    const __id = __rootId;`);
-      lines.push(`    const __r = __rootRow;`);
-      lines.push(`    const __myGen = __rootGen;`);
-      lines.push(`    const cols = ${t.archVar}.cols;`);
-      for (const l of seg.initLines) lines.push(`    ${l}`);
-      for (const bid of seg.branchIds) {
-        const br = t.branches.find((b) => b.id === bid)!;
-        const pCond = emitGuardCondition(t, br.parentGuard);
-        lines.push(
-          `    cols.${br.id}[__r] = (${pCond}) ? ((${br.testMountExpr}) ? 1 : ${br.hasAlternate ? 2 : 0}) : 0;`,
-        );
-        lines.push(`    cols.${br.id}__prev[__r] = cols.${br.id}[__r];`);
-        const bInit = seg.branchInitLines.get(bid);
-        if (bInit && bInit.then.length > 0) {
-          lines.push(`    if (cols.${br.id}[__r] === 1) {`);
-          for (const l of bInit.then) lines.push(`      ${l}`);
-          lines.push(`    }`);
-        }
-        if (bInit && bInit.else.length > 0) {
-          lines.push(`    if (cols.${br.id}[__r] === 2) {`);
-          for (const l of bInit.else) lines.push(`      ${l}`);
-          lines.push(`    }`);
-        }
-      }
+      const segBlock: AstNode[] = [
+        b.varDecl("const", "__id", b.id("__rootId")),
+        b.varDecl("const", "__r", b.id("__rootRow")),
+        b.varDecl("const", "__myGen", b.id("__rootGen")),
+        b.varDecl("const", "cols", b.memberChain(t.archVar, "cols")),
+      ];
+      emitSegInitAndBranches(seg, t, segBlock);
       for (const h of seg.hosts) {
-        if (useTemplateFeature && hostTemplateMemberToRootKey.has(`${t.index}:${h.colName}`)) continue;
+        if (
+          useTemplateFeature &&
+          hostTemplateMemberToRootKey.has(`${t.index}:${h.colName}`)
+        ) {
+          continue;
+        }
+        const hostCreateLoc =
+          !emittedRootReturnLoc && !h.parentHostCol ? rootComp.returnLoc : undefined;
+        if (hostCreateLoc) emittedRootReturnLoc = true;
         if (!h.guard) {
-          lines.push(`    {`);
-          emitHostCreate(ctx, t, h, "mount", "      ", undefined, ctx.pushLine);
-          lines.push(`      if (__rootHost === null) __rootHost = ${t.archVar}.cols.${h.colName}[__r];`);
-          lines.push(`    }`);
+          segBlock.push(
+            b.block([
+              ...emitHostCreateAst(ctx, t, h, "mount", undefined, hostCreateLoc),
+              b.ifStmt(
+                b.binary("===", b.id("__rootHost"), b.lit(null)),
+                b.exprStmt(
+                  b.assign(
+                    b.id("__rootHost"),
+                    b.idx(b.memberChain(t.archVar, "cols", h.colName), "__r"),
+                  ),
+                ),
+              ),
+            ]),
+          );
         } else {
-          lines.push(`    if (cols.${h.guard.branchId}[__r] === ${h.guard.state}) {`);
-          emitHostCreate(ctx, t, h, "mount", "      ", undefined, ctx.pushLine);
-          lines.push(`    } else {`);
-          lines.push(`      cols.${h.colName}[__r] = null;`);
-          lines.push(`    }`);
+          segBlock.push(
+            b.ifStmt(
+              b.binary(
+                "===",
+                b.idx(b.memberChain("cols", h.guard.branchId), "__r"),
+                b.lit(h.guard.state),
+              ),
+              emitHostCreateAst(ctx, t, h, "mount"),
+              [
+                b.exprStmt(
+                  b.assign(b.idx(b.memberChain("cols", h.colName), "__r"), b.lit(null)),
+                ),
+              ],
+            ),
+          );
         }
       }
-      lines.push(`  }`);
+      mountBody.push(b.block(segBlock));
     } else {
       const isFirstSegOfTable = t.segmentIndices[0] === seg.index;
       const isLastSegOfTable =
@@ -95,142 +189,230 @@ export function emitMountAndExports(ctx: EmitContext): void {
       const ownerTable = tables[t.listOwnerTableIdx!];
 
       if (isFirstSegOfTable) {
-        // Allocate initial entities for every alive parent row (respecting optional loopGuard)
-        lines.push(`  for (let __pr = 0; __pr < ${ownerTable.archVar}.count; __pr++) {`);
+        const prBody: AstNode[] = [];
         if (t.loopGuard) {
-          lines.push(
-            `    if (${ownerTable.archVar}.cols.${t.loopGuard.branchId}[__pr] !== ${t.loopGuard.state}) continue;`,
+          prBody.push(
+            b.ifStmt(
+              b.binary(
+                "!==",
+                b.idx(
+                  b.memberChain(ownerTable.archVar, "cols", t.loopGuard.branchId),
+                  "__pr",
+                ),
+                b.lit(t.loopGuard.state),
+              ),
+              b.cont(),
+            ),
           );
         }
-        lines.push(`    const __pid = ${ownerTable.archVar}.rowToId[__pr];`);
-        lines.push(`    const __lst = ${ownerTable.archVar}.cols.${t.listColName}[__pr];`);
-        lines.push(`    if (!__lst) continue;`);
+        prBody.push(
+          b.varDecl("const", "__pid", b.idx(b.memberChain(ownerTable.archVar, "rowToId"), "__pr")),
+          b.varDecl(
+            "const",
+            "__lst",
+            b.idx(b.memberChain(ownerTable.archVar, "cols", t.listColName!), "__pr"),
+          ),
+          b.ifStmt(b.unary("!", b.id("__lst")), b.cont()),
+        );
         if (t.hasListIndex) {
-          lines.push(`    let __idx = 0;`);
+          prBody.push(b.varDecl("let", "__idx", b.lit(0)));
         }
-        lines.push(`    for (const __item of __lst) {`);
-        lines.push(`      const __id = ${t.archVar}.alloc();`);
-        lines.push(`      const __r = ${t.archVar}.idToRow[__id];`);
-        lines.push(`      ${t.name}_itemToEntity.set(__item.id, __id);`);
-        lines.push(`      ${t.archVar}.cols.__parentId[__r] = __pid;`);
-        for (const copyLine of emitAncestorIdCopies(ctx, t, ownerTable, "__r", "__pr", "      ")) {
-          lines.push(copyLine);
-        }
-        lines.push(`      ${t.archVar}.cols.__listItemId[__r] = __item.id;`);
+        const itemBody: AstNode[] = [
+          b.varDecl("const", "__id", b.call(b.memberChain(t.archVar, "alloc"))),
+          b.varDecl("const", "__r", b.idx(b.memberChain(t.archVar, "idToRow"), "__id")),
+          b.exprStmt(
+            b.call(b.memberChain(`${t.name}_itemToEntity`, "set"), [
+              b.memberChain("__item", "id"),
+              b.id("__id"),
+            ]),
+          ),
+          b.exprStmt(
+            b.assign(b.idx(b.memberChain(t.archVar, "cols", "__parentId"), "__r"), b.id("__pid")),
+          ),
+          ...emitAncestorIdCopiesAst(t, ownerTable, "__r", "__pr"),
+          b.exprStmt(
+            b.assign(
+              b.idx(b.memberChain(t.archVar, "cols", "__listItemId"), "__r"),
+              b.memberChain("__item", "id"),
+            ),
+          ),
+        ];
         if (t.hasListIndex) {
-          lines.push(`      ${t.archVar}.cols.__listIndex[__r] = __idx++;`);
+          itemBody.push(
+            b.exprStmt(
+              b.assign(
+                b.idx(b.memberChain(t.archVar, "cols", "__listIndex"), "__r"),
+                b.update("++", b.id("__idx")),
+              ),
+            ),
+          );
         }
         for (const f of t.itemFields ?? []) {
-          const coerced = coerceExpr(f.type, `__item.${f.name}`);
-          lines.push(`      ${t.archVar}.cols.__item_${f.name}[__r] = ${coerced};`);
+          itemBody.push(
+            b.exprStmt(
+              b.assign(
+                b.idx(b.memberChain(t.archVar, "cols", `__item_${f.name}`), "__r"),
+                parseJsExpr(coerceExpr(f.type, `__item.${f.name}`)),
+              ),
+            ),
+          );
         }
         for (let w = 0; w < (tableDirtyWords.get(t.index) ?? 0); w++) {
-          lines.push(`      ${t.archVar}.cols.__hostDirty${w}[__r] = 0;`);
+          itemBody.push(
+            b.exprStmt(
+              b.assign(b.idx(b.memberChain(t.archVar, "cols", `__hostDirty${w}`), "__r"), b.lit(0)),
+            ),
+          );
         }
-        lines.push(`      ${t.archVar}.cols.__state[__r] = 1;`);
-        lines.push(`    }`);
-        lines.push(`  }`);
+        itemBody.push(
+          b.exprStmt(b.assign(b.idx(b.memberChain(t.archVar, "cols", "__state"), "__r"), b.lit(1))),
+        );
+        prBody.push(b.forOf("__item", b.id("__lst"), itemBody));
+        mountBody.push(b.forRange("__pr", b.memberChain(ownerTable.archVar, "count"), prBody));
       }
 
-      // Run this segment's init & host creation for all rows of this loop table
-      lines.push(`  for (let __r = 0; __r < ${t.archVar}.count; __r++) {`);
-      lines.push(`    const __id = ${t.archVar}.rowToId[__r];`);
-      lines.push(`    const __myGen = ${t.archVar}.gen[__id];`);
-      lines.push(`    const cols = ${t.archVar}.cols;`);
-      for (const l of seg.initLines) lines.push(`    ${l}`);
-      for (const bid of seg.branchIds) {
-        const br = t.branches.find((b) => b.id === bid)!;
-        const pCond = emitGuardCondition(t, br.parentGuard);
-        lines.push(
-          `    cols.${br.id}[__r] = (${pCond}) ? ((${br.testMountExpr}) ? 1 : ${br.hasAlternate ? 2 : 0}) : 0;`,
-        );
-        lines.push(`    cols.${br.id}__prev[__r] = cols.${br.id}[__r];`);
-        const bInit = seg.branchInitLines.get(bid);
-        if (bInit && bInit.then.length > 0) {
-          lines.push(`    if (cols.${br.id}[__r] === 1) {`);
-          for (const l of bInit.then) lines.push(`      ${l}`);
-          lines.push(`    }`);
-        }
-        if (bInit && bInit.else.length > 0) {
-          lines.push(`    if (cols.${br.id}[__r] === 2) {`);
-          for (const l of bInit.else) lines.push(`      ${l}`);
-          lines.push(`    }`);
-        }
-      }
+      const rowBody: AstNode[] = [
+        b.varDecl("const", "__id", b.idx(b.memberChain(t.archVar, "rowToId"), "__r")),
+        b.varDecl("const", "__myGen", b.idx(b.memberChain(t.archVar, "gen"), "__id")),
+        b.varDecl("const", "cols", b.memberChain(t.archVar, "cols")),
+      ];
+      emitSegInitAndBranches(seg, t, rowBody);
       for (const h of seg.hosts) {
-        if (useTemplateFeature && hostTemplateMemberToRootKey.has(`${t.index}:${h.colName}`)) continue;
+        if (
+          useTemplateFeature &&
+          hostTemplateMemberToRootKey.has(`${t.index}:${h.colName}`)
+        ) {
+          continue;
+        }
         if (!h.guard) {
-          lines.push(`    {`);
-          lines.push(...emitHostCreate(ctx, t, h, "mount", "      "));
-          lines.push(`    }`);
+          rowBody.push(b.block(emitHostCreateAst(ctx, t, h, "mount")));
         } else {
-          lines.push(`    if (cols.${h.guard.branchId}[__r] === ${h.guard.state}) {`);
-          lines.push(...emitHostCreate(ctx, t, h, "mount", "      "));
-          lines.push(`    } else {`);
-          lines.push(`      cols.${h.colName}[__r] = null;`);
-          lines.push(`    }`);
+          rowBody.push(
+            b.ifStmt(
+              b.binary(
+                "===",
+                b.idx(b.memberChain("cols", h.guard.branchId), "__r"),
+                b.lit(h.guard.state),
+              ),
+              emitHostCreateAst(ctx, t, h, "mount"),
+              [
+                b.exprStmt(
+                  b.assign(b.idx(b.memberChain("cols", h.colName), "__r"), b.lit(null)),
+                ),
+              ],
+            ),
+          );
         }
       }
       if (isLastSegOfTable) {
-        lines.push(`    cols.__state[__r] = 2;`);
+        rowBody.push(
+          b.exprStmt(b.assign(b.idx(b.memberChain("cols", "__state"), "__r"), b.lit(2))),
+        );
       }
-      lines.push(`  }`);
+      mountBody.push(b.forRange("__r", b.memberChain(t.archVar, "count"), rowBody));
     }
   }
 
-  lines.push(`  ${rootTable.archVar}.cols.__state[__rootRow] = 2;`);
-  lines.push(`  registerRootUnmount(() => ${rootComp.name}_unmount(__rootId));`);
-  lines.push(`  return __rootHost;`);
-  lines.push(`}`);
-  lines.push("");
+  mountBody.push(
+    b.exprStmt(
+      b.assign(b.idx(b.memberChain(rootTable.archVar, "cols", "__state"), "__rootRow"), b.lit(2)),
+    ),
+    b.exprStmt(
+      b.call("registerRootUnmount", [
+        b.arrow([], b.call(`${rootComp.name}_unmount`, [b.id("__rootId")])),
+      ]),
+    ),
+    b.ret(b.id("__rootHost")),
+  );
+
+  const mountFn = b.fnDecl(
+    rootComp.name,
+    rootComp.propsParam ? [rootComp.propsParam] : [],
+    mountBody,
+  );
+  if (rootComp.loc) mountFn.loc = rootComp.loc;
+  emitter.stmt(b.exportDecl(mountFn));
 
   // Unmount helper for root component
-  lines.push(`export function ${rootComp.name}_unmount(id) {`);
-  lines.push(`  if (${rootTable.archVar}.alive[id] === 0) return;`);
-  lines.push(`  ${rootTable.archVar}.cols.__state[${rootTable.archVar}.idToRow[id]] = 3;`);
-  lines.push(`  ${rootTable.name}_hasLifecycle = true;`);
-  lines.push(`  scheduleFlush();`);
-  lines.push(`}`);
-  lines.push("");
+  emitter.stmt(
+    b.exportDecl(
+      b.fnDecl(`${rootComp.name}_unmount`, ["id"], [
+        b.ifStmt(
+          b.binary("===", b.idx(b.memberChain(rootTable.archVar, "alive"), "id"), b.lit(0)),
+          b.ret(),
+        ),
+        b.exprStmt(
+          b.assign(
+            b.idx(
+              b.memberChain(rootTable.archVar, "cols", "__state"),
+              b.idx(b.memberChain(rootTable.archVar, "idToRow"), "id"),
+            ),
+            b.lit(3),
+          ),
+        ),
+        b.exprStmt(b.assign(b.id(`${rootTable.name}_hasLifecycle`), b.lit(true))),
+        b.exprStmt(b.call("scheduleFlush")),
+      ]),
+    ),
+  );
 
   // Dispose helper
-  lines.push(`export function ${rootComp.name}_dispose() {`);
-  for (const d of disposeNames) lines.push(`  ${d}();`);
+  const disposeBody: AstNode[] = disposeNames.map((d) => b.exprStmt(b.call(d)));
   for (const t of tables) {
-    lines.push(`  ${t.archVar}.reset();`);
-    lines.push(`  ${t.name}_hasLifecycle = false;`);
+    disposeBody.push(
+      b.exprStmt(b.call(b.memberChain(t.archVar, "reset"))),
+      b.exprStmt(b.assign(b.id(`${t.name}_hasLifecycle`), b.lit(false))),
+    );
     const wordCounts = tableMaskWordCounts.get(t.index)!;
     for (let w = 0; w < wordCounts.baseWords; w++) {
-      lines.push(`  ${t.name}_stagedColMask${w} = 0;`);
+      disposeBody.push(b.exprStmt(b.assign(b.id(`${t.name}_stagedColMask${w}`), b.lit(0))));
     }
     for (let w = 0; w < wordCounts.totalWords; w++) {
-      lines.push(`  ${t.name}_deltaColMask${w} = 0;`);
-      lines.push(`  ${t.name}_prevDeltaColMask${w} = 0;`);
+      disposeBody.push(
+        b.exprStmt(b.assign(b.id(`${t.name}_deltaColMask${w}`), b.lit(0))),
+        b.exprStmt(b.assign(b.id(`${t.name}_prevDeltaColMask${w}`), b.lit(0))),
+      );
     }
     if (tableHasRowSel(t)) {
-      lines.push(`  ${t.name}_stagedSel.clear();`);
-      lines.push(`  ${t.name}_deltaSel.clear();`);
+      disposeBody.push(
+        b.exprStmt(b.call(b.memberChain(`${t.name}_stagedSel`, "clear"))),
+        b.exprStmt(b.call(b.memberChain(`${t.name}_deltaSel`, "clear"))),
+      );
     }
     if (tableHasGuardedHosts.get(t.index)) {
-      lines.push(`  ${t.name}_pendingRemoveHosts.length = 0;`);
+      disposeBody.push(
+        b.exprStmt(
+          b.assign(b.memberChain(`${t.name}_pendingRemoveHosts`, "length"), b.lit(0)),
+        ),
+      );
     }
     for (const segIdx of t.segmentIndices) {
       if (segHasDynamicHostProps.get(segIdx)) {
-        lines.push(`  ${segments[segIdx].name}_hasHostDirty = false;`);
+        disposeBody.push(
+          b.exprStmt(b.assign(b.id(`${segments[segIdx].name}_hasHostDirty`), b.lit(false))),
+        );
         if (t.isLoop) {
-          lines.push(`  ${segments[segIdx].name}_sinkSel.clear();`);
+          disposeBody.push(
+            b.exprStmt(b.call(b.memberChain(`${segments[segIdx].name}_sinkSel`, "clear"))),
+          );
         }
       }
       if (segHasGuardedResources.get(segIdx)) {
-        lines.push(`  ${segments[segIdx].name}_pendingResources.length = 0;`);
+        disposeBody.push(
+          b.exprStmt(
+            b.assign(b.memberChain(`${segments[segIdx].name}_pendingResources`, "length"), b.lit(0)),
+          ),
+        );
       }
     }
     if (t.isLoop) {
-      lines.push(`  ${t.name}_itemToEntity.clear();`);
+      disposeBody.push(b.exprStmt(b.call(b.memberChain(`${t.name}_itemToEntity`, "clear"))));
       if (t.hosts.some((h) => !h.parentHostCol)) {
-        lines.push(`  ${t.name}_pendingSwaps.length = 0;`);
+        disposeBody.push(
+          b.exprStmt(b.assign(b.memberChain(`${t.name}_pendingSwaps`, "length"), b.lit(0))),
+        );
       }
     }
   }
-  lines.push(`}`);
+  emitter.stmt(b.exportDecl(b.fnDecl(`${rootComp.name}_dispose`, [], disposeBody)));
 }

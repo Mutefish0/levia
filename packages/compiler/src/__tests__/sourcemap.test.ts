@@ -35,4 +35,69 @@ describe("Levia AST Codegen & V3 SourceMap", () => {
     expect(typeof result.map.mappings).toBe("string");
     expect(result.map.mappings.length).toBeGreaterThan(10);
   });
+
+  it("preserves exact per-statement line mappings for multi-line useMemo, onClick, and JSX return", () => {
+    const src = [
+      'import { useMemo, useState } from "levia-js";',
+      "",
+      "export function Counter() {",
+      "  const [count, setCount] = useState<number>(0);",
+      "  const doubled = useMemo<number>(() => {",
+      '    console.log("calc");',
+      "    return count * 2;",
+      "  });",
+      "",
+      "  return (",
+      '    <div className="card">',
+      "      <button",
+      "        onClick={() => {",
+      "          setCount(count + 1);",
+      "        }}",
+      "      >",
+      "        {doubled}",
+      "      </button>",
+      "    </div>",
+      "  );",
+      "}",
+    ].join("\n");
+
+    const result = compile(src, "src/Counter.tsx");
+    const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const decodeVLQ = (s: string): number[] => {
+      const out: number[] = [];
+      let i = 0;
+      while (i < s.length) {
+        let v = 0;
+        let sh = 0;
+        let b: number;
+        do {
+          b = B64.indexOf(s[i++]);
+          v |= (b & 31) << sh;
+          sh += 5;
+        } while (b & 32);
+        out.push(v & 1 ? -(v >> 1) : v >> 1);
+      }
+      return out;
+    };
+
+    const mappedLines = new Set<number>();
+    let srcLine = 0;
+    for (const line of result.map.mappings.split(";")) {
+      if (!line) continue;
+      for (const seg of line.split(",")) {
+        const f = decodeVLQ(seg);
+        if (f.length >= 4) {
+          srcLine += f[2];
+          mappedLines.add(srcLine + 1);
+        }
+      }
+    }
+
+    expect(mappedLines.has(3)).toBe(true); // export function Counter()
+    expect(mappedLines.has(4)).toBe(true); // useState
+    expect(mappedLines.has(6)).toBe(true); // console.log inside useMemo
+    expect(mappedLines.has(7)).toBe(true); // return count * 2 inside useMemo
+    expect(mappedLines.has(10)).toBe(true); // return (
+    expect(mappedLines.has(14)).toBe(true); // setCount(count + 1) inside onClick
+  });
 });

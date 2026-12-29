@@ -1,5 +1,5 @@
 import type { AtomicType } from "levia-js";
-import type { SourceLoc } from "./ast-builder.js";
+import type { AstNode, SourceLoc } from "./ast-builder.js";
 import type { CompilerBackend } from "./backend.js";
 import type {
   PartitionHeuristic,
@@ -16,6 +16,7 @@ export interface RecordDeclIR {
   setterName?: string;
   fields: RecordFieldIR[];
   initExpr: string;
+  initAst?: AstNode;
   loc?: SourceLoc;
 }
 
@@ -24,6 +25,7 @@ export interface AtomicDeclIR {
   setterName?: string;
   type: AtomicType;
   initExpr: string;
+  initAst?: AstNode;
   loc?: SourceLoc;
 }
 
@@ -37,6 +39,7 @@ export interface MemoDeclIR {
   /** Present when useMemo<T>() returns a 1-level flat record */
   fields?: RecordFieldIR[];
   expr: string;
+  exprAst?: AstNode;
   /** 由编译器语义分析自动收集的依赖 */
   deps: string[];
   loc?: SourceLoc;
@@ -44,6 +47,7 @@ export interface MemoDeclIR {
 
 export interface EffectDeclIR {
   body: string;
+  bodyAst?: AstNode;
   deps: string[];
   loc?: SourceLoc;
 }
@@ -62,6 +66,7 @@ export interface ListDeclIR {
 export interface HostPropBindingIR {
   propName: string;
   expr: string;
+  exprAst?: AstNode;
   isEvent?: boolean;
   loc?: SourceLoc;
 }
@@ -74,6 +79,7 @@ export interface HostGuardIR {
 export interface IfBranchIR {
   id: string;
   testExpr: string;
+  testAst?: AstNode;
   hasAlternate: boolean;
   parentGuard?: HostGuardIR;
 }
@@ -139,15 +145,17 @@ export interface ResourceDeclIR {
   createKind: "expr" | "body";
   /** create 回调源码（不含外层 () =>） */
   createCode: string;
+  createAst?: AstNode;
   /** dispose 回调可选参数名（如 (res) => ... 中的 res） */
   disposeParam?: string;
   /** dispose 回调源码体 */
   disposeBody: string;
+  disposeAst?: AstNode;
 }
 
 export type InitStepIR =
   | { kind: "atomic" | "record" | "memo" | "effect" | "list" | "resource"; index: number }
-  | { kind: "statement"; code: string; bindings: string[]; mutable?: boolean };
+  | { kind: "statement"; code: string; ast?: AstNode; bindings: string[]; mutable?: boolean };
 
 export interface ForLoopIR {
   /** 子表后缀，如 "List0" */
@@ -187,6 +195,8 @@ export interface PropTypeInfo {
 export interface ComponentIR {
   name: string;
   loc?: SourceLoc;
+  /** Source location of the component's final `return (<...>)` statement */
+  returnLoc?: SourceLoc;
   propsParam?: string;
   /** 1 层解构 props 绑定：localName -> propName，如 function Card({ title, count: c }) */
   propsDestructured?: Record<string, string>;

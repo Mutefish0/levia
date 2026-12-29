@@ -1,6 +1,6 @@
 import type { AtomicType } from "levia-js";
 import { walk } from "estree-walker";
-import { b, parseJsStmts, printExpr, type SourceLoc } from "./ast-builder.js";
+import { b, type AstNode, type SourceLoc } from "./ast-builder.js";
 import type {
   ComponentIR,
   HostGuardIR,
@@ -51,7 +51,9 @@ export interface FlattenedBranch {
   tableIdx: number;
   segmentIdx: number;
   testSysExpr: string;
+  testSysAst?: AstNode;
   testMountExpr: string;
+  testMountAst?: AstNode;
   deps: ColumnRef[];
   hasAlternate: boolean;
   parentGuard?: HostGuardIR;
@@ -73,7 +75,9 @@ export interface FlattenedHostProp {
   propName: string;
   isEvent: boolean;
   sysCode: string;
+  sysAst?: AstNode;
   mountCode: string;
+  mountAst?: AstNode;
   deps: ColumnRef[];
   dynamicMeta?: DynamicHostPropMeta;
   loc?: SourceLoc;
@@ -104,8 +108,11 @@ export interface FlattenedHookStep {
     type: AtomicType;
     /** Present when memo expression is a direct object literal (zero-alloc path) */
     sysFieldExpr?: string;
+    sysFieldAst?: AstNode;
   }>;
   sysCode: string;
+  sysAst?: AstNode;
+  sysStmts?: AstNode[];
   mountCode: string;
   deps: ColumnRef[];
   usesId: boolean;
@@ -123,6 +130,7 @@ export interface FlattenedResource {
   guard?: HostGuardIR;
   disposeParam?: string;
   disposeCode: string;
+  disposeStmts?: AstNode[];
   disposeUsesId: boolean;
 }
 
@@ -180,14 +188,16 @@ export interface SystemSegment {
   index: number;
   tableIdx: number;
   name: string;
-  /** Init lines run during mount / new-entity init */
-  initLines: string[];
+  /** Init statements run during mount / new-entity init (pure AST with original SourceLocs) */
+  initStmts: AstNode[];
   /** Hook steps run during update (and branch init/update) */
   hookSteps: FlattenedHookStep[];
   /** Branch evaluations owned by this segment */
   branchIds: string[];
-  /** Branch-guarded init blocks: branchId -> state -> init lines */
-  branchInitLines: Map<string, { then: string[]; else: string[] }>;
+  /** Branch-guarded init blocks: branchId -> state -> init statements */
+  branchInitStmts: Map<string, { then: AstNode[]; else: AstNode[] }>;
+  /** List column names initialized in this segment */
+  initializedLists: Set<string>;
   /** Hosts owned by this segment */
   hosts: FlattenedHost[];
   /** Resources owned by this segment */
@@ -257,6 +267,31 @@ export interface OptimizedProgram extends FlattenedProgram {
 // ============================================================================
 // Pure Codegen & Dependency Helpers
 // ============================================================================
+
+export function coerceExprAst(type: AtomicType, exprAst: AstNode): AstNode {
+  switch (type) {
+    case "bool":
+      return b.cond(exprAst, b.lit(1), b.lit(0), exprAst.loc);
+    case "i8":
+      return b.binary(">>", b.binary("<<", exprAst, b.lit(24)), b.lit(24), exprAst.loc);
+    case "u8":
+      return b.binary("&", exprAst, b.lit(0xff), exprAst.loc);
+    case "i32":
+      return b.binary("|", exprAst, b.lit(0), exprAst.loc);
+    case "u32":
+      return b.binary(">>>", exprAst, b.lit(0), exprAst.loc);
+    case "f32":
+      return b.call(b.memberChain("Math", "fround"), [exprAst], exprAst.loc);
+    case "i64":
+      return b.call(b.memberChain("BigInt", "asIntN"), [b.lit(64), exprAst], exprAst.loc);
+    case "u64":
+      return b.call(b.memberChain("BigInt", "asUintN"), [b.lit(64), exprAst], exprAst.loc);
+    case "f64":
+      return b.unary("+", exprAst, true, exprAst.loc);
+    case "string":
+      return b.call("String", [exprAst], exprAst.loc);
+  }
+}
 
 export function coerceExpr(type: AtomicType, expr: string): string {
   switch (type) {
@@ -396,76 +431,68 @@ export function makeRowAccessExpr(
   return `${targetTable.archVar}.cols.${colName}[${targetTable.archVar}.idToRow[${pidExpr}]]`;
 }
 
-export function hoistLoopAccesses(
-  bodyLines: string[],
-  indent = "  ",
-): {
-  decls: string[];
-  body: string[];
+export function hoistLoopAccessesAst(stmts: AstNode[]): {
+  decls: AstNode[];
+  body: AstNode[];
 } {
-  const raw = bodyLines.join("\n").trim();
-  if (!raw) return { decls: [], body: bodyLines };
-
-  const stmts = parseJsStmts(raw);
-  const decls: string[] = [];
+  const decls: AstNode[] = [];
   const map = new Map<string, string>();
   let seq = 0;
 
-  function getVar(expr: string): string {
-    let v = map.get(expr);
+  function getVar(key: string, initNode: AstNode): string {
+    let v = map.get(key);
     if (!v) {
       v = `__l${seq++}`;
-      map.set(expr, v);
-      decls.push(`${indent}const ${v} = ${expr};`);
+      map.set(key, v);
+      decls.push(b.varDecl("const", v, initNode));
     }
     return v;
   }
 
-  for (let i = 0; i < stmts.length; i++) {
-    stmts[i] = walk(stmts[i] as any, {
-      enter(node: any) {
-        if (
-          node.type === "MemberExpression" &&
-          !node.computed &&
-          node.property?.type === "Identifier"
-        ) {
-          // Match <X>_Table.cols.<col>
+  const out: AstNode[] = stmts.map(
+    (s) =>
+      walk(s as any, {
+        enter(node: any) {
           if (
-            node.object?.type === "MemberExpression" &&
-            !node.object.computed &&
-            node.object.object?.type === "Identifier" &&
-            node.object.object.name.endsWith("_Table") &&
-            node.object.property?.type === "Identifier" &&
-            node.object.property.name === "cols"
+            node.type === "MemberExpression" &&
+            !node.computed &&
+            node.property?.type === "Identifier"
           ) {
-            const key = `${node.object.object.name}.cols.${node.property.name}`;
-            this.replace(b.id(getVar(key), node.loc) as any);
-            this.skip();
-            return;
+            if (
+              node.object?.type === "MemberExpression" &&
+              !node.object.computed &&
+              node.object.object?.type === "Identifier" &&
+              node.object.object.name.endsWith("_Table") &&
+              node.object.property?.type === "Identifier" &&
+              node.object.property.name === "cols"
+            ) {
+              const arch = node.object.object.name;
+              const col = node.property.name;
+              const key = `${arch}.cols.${col}`;
+              this.replace(
+                b.id(getVar(key, b.memberChain(arch, "cols", col)), node.loc) as any,
+              );
+              this.skip();
+              return;
+            }
+            if (
+              node.object?.type === "Identifier" &&
+              node.object.name.endsWith("_Table") &&
+              node.property.name === "idToRow"
+            ) {
+              const arch = node.object.name;
+              const key = `${arch}.idToRow`;
+              this.replace(
+                b.id(getVar(key, b.memberChain(arch, "idToRow")), node.loc) as any,
+              );
+              this.skip();
+              return;
+            }
           }
-          // Match <X>_Table.idToRow
-          if (
-            node.object?.type === "Identifier" &&
-            node.object.name.endsWith("_Table") &&
-            node.property.name === "idToRow"
-          ) {
-            const key = `${node.object.name}.idToRow`;
-            this.replace(b.id(getVar(key), node.loc) as any);
-            this.skip();
-            return;
-          }
-        }
-      },
-    }) as any;
-  }
-
-  if (decls.length === 0) return { decls: [], body: bodyLines };
-  const printed = stmts
-    .map((s) => printExpr(s))
-    .join("\n")
-    .split("\n")
-    .map((l) => `${indent}${l}`);
-  return { decls, body: printed };
+        },
+      }) as AstNode,
+  );
+  return { decls, body: out };
 }
 
 export function collectDepMasks(

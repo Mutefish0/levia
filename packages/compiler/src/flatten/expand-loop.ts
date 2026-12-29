@@ -93,6 +93,7 @@ export function expandLoopBody(
         idVar: "__id",
         nextPolicy: "readonly",
         nextPolicyContext: "template condition",
+        ...(br.testAst ? { sourceAst: br.testAst } : {}),
       });
       for (const d of sysRes.deps) tables[d.tableIdx].subscribed.add(d.colName);
 
@@ -102,7 +103,9 @@ export function expandLoopBody(
         tableIdx: childTable.index,
         segmentIdx: curSeg.index,
         testSysExpr: sysRes.code,
+        testSysAst: sysRes.ast,
         testMountExpr: sysRes.code,
+        testMountAst: sysRes.ast,
         deps: sysRes.deps,
         hasAlternate: br.hasAlternate,
         ...(parentGuard ? { parentGuard } : {}),
@@ -122,6 +125,7 @@ export function expandLoopBody(
           nextPolicy: isEvent ? "callback" : "readonly",
           nextPolicyContext: isEvent ? "event handler" : "template binding",
           branchGuard: hGuard,
+          ...(p.exprAst ? { sourceAst: p.exprAst } : {}),
         });
         if (!isEvent) {
           for (const d of sysRes.deps) {
@@ -132,7 +136,9 @@ export function expandLoopBody(
           propName: p.propName,
           isEvent,
           sysCode: sysRes.code,
+          sysAst: sysRes.ast,
           mountCode: sysRes.code,
+          mountAst: sysRes.ast,
           deps: isEvent ? [] : sysRes.deps,
           ...(p.loc ? { loc: p.loc } : {}),
         });

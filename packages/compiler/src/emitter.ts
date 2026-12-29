@@ -1,27 +1,22 @@
-import { walk } from "estree-walker";
 import {
   b,
-  LineIndex,
   parseJsStmts,
   printAst,
   type AstNode,
-  type SourceLoc,
 } from "./ast-builder.js";
 
 /**
- * Structured ESTree AST emitter for the Levia compiler.
+ * Pure ESTree AST emitter for the Levia compiler.
  *
  * Keeps module imports, module prelude, backend module initializers, and generated
  * streaming-database statements in independent AST slots and prints the final
- * ESTree Program in one pass via `esrap` with full V3 SourceMap support.
+ * ESTree Program in one pass via `esrap` with V3 SourceMap support.
  */
 export class CodeEmitter {
   private readonly importsBySpec = new Map<string, Set<string>>();
   private readonly moduleInits = new Set<string>();
   private preludeCode = "";
   private readonly bodyStmts: AstNode[] = [];
-  private readonly bodyLines: string[] = [];
-  private readonly lineLocs = new Map<number, SourceLoc>();
 
   addImport(specifier: string, ...names: string[]): void {
     let set = this.importsBySpec.get(specifier);
@@ -47,78 +42,16 @@ export class CodeEmitter {
   }
 
   stmt(node: AstNode): void {
-    this.flushPendingLines();
     this.bodyStmts.push(node);
   }
 
   stmts(nodes: readonly AstNode[]): void {
-    this.flushPendingLines();
     for (let i = 0; i < nodes.length; i++) {
       this.bodyStmts.push(nodes[i]);
     }
   }
 
-  line(text = "", loc?: SourceLoc): void {
-    const startIdx = this.bodyLines.length;
-    this.bodyLines.push(text);
-    if (loc) {
-      const subLines = text.split("\n");
-      for (let i = 0; i < subLines.length; i++) {
-        this.lineLocs.set(startIdx + i, loc);
-      }
-    }
-  }
-
-  lines(items: readonly string[], loc?: SourceLoc): void {
-    for (const item of items) {
-      this.line(item, loc);
-    }
-  }
-
-  get buffer(): string[] {
-    return this.bodyLines;
-  }
-
-  private flushPendingLines(): void {
-    if (this.bodyLines.length === 0) return;
-    // Expand any multi-line strings so 0-based line indices align 1:1 with `raw`
-    const flatLines: string[] = [];
-    const flatLocs = new Map<number, SourceLoc>();
-    for (let i = 0; i < this.bodyLines.length; i++) {
-      const loc = this.lineLocs.get(i);
-      const parts = this.bodyLines[i].split("\n");
-      for (let j = 0; j < parts.length; j++) {
-        if (loc) flatLocs.set(flatLines.length, loc);
-        flatLines.push(parts[j]);
-      }
-    }
-    const raw = flatLines.join("\n");
-    this.bodyLines.length = 0;
-    this.lineLocs.clear();
-    if (raw.trim()) {
-      const stmts = parseJsStmts(raw);
-      if (flatLocs.size > 0) {
-        const idx = new LineIndex(raw);
-        for (const st of stmts) {
-          walk(st as any, {
-            enter(node: any) {
-              if (typeof node.start === "number") {
-                const pos = idx.positionAt(node.start);
-                const mapped = flatLocs.get(pos.line - 1);
-                if (mapped) {
-                  node.loc = mapped;
-                }
-              }
-            },
-          });
-        }
-      }
-      this.bodyStmts.push(...stmts);
-    }
-  }
-
   toProgram(): AstNode {
-    this.flushPendingLines();
     const programBody: AstNode[] = [];
 
     // 1. Imports ("levia-js" first, then sorted specifiers)

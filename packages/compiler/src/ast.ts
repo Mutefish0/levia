@@ -269,6 +269,70 @@ export function rewriteTopLevelReturnsToBreak(code: string): string {
 }
 
 /**
+ * Pure AST version of `rewriteTopLevelReturnsToBreak`: transforms a `BlockStatement`
+ * containing top-level `return` statements into a `LabeledStatement` with `break`,
+ * preserving exact original `loc` on every inner statement.
+ */
+export function rewriteTopLevelReturnsToBreakAst(blockAst: any): any {
+  const usedLabels = new Set<string>();
+  let foundReturn = false;
+  walk(blockAst, {
+    enter(node: any) {
+      if (node.type === "LabeledStatement" && node.label?.name) {
+        usedLabels.add(node.label.name);
+      }
+      if (node.type === "ReturnStatement") {
+        foundReturn = true;
+      }
+      if (
+        node.type === "FunctionDeclaration" ||
+        node.type === "FunctionExpression" ||
+        node.type === "ArrowFunctionExpression"
+      ) {
+        this.skip();
+      }
+    },
+  });
+
+  if (!foundReturn) return blockAst;
+
+  let label = "__eff";
+  let idx = 1;
+  while (usedLabels.has(label)) {
+    label = `__eff${idx++}`;
+  }
+
+  walk(blockAst, {
+    enter(node: any) {
+      if (node.type === "ReturnStatement") {
+        if (node.argument) {
+          this.replace(
+            b.block([b.exprStmt(node.argument, node.loc), b.brk(label)]) as any,
+          );
+        } else {
+          this.replace(b.brk(label) as any);
+        }
+        this.skip();
+        return;
+      }
+      if (
+        node.type === "FunctionDeclaration" ||
+        node.type === "FunctionExpression" ||
+        node.type === "ArrowFunctionExpression"
+      ) {
+        this.skip();
+      }
+    },
+  });
+
+  return {
+    type: "LabeledStatement",
+    label: b.id(label),
+    body: blockAst,
+  };
+}
+
+/**
  * Parse a JS expression with `oxc-parser` and return `{ object, property }` if and only if
  * it is a simple non-computed `Identifier.Identifier` member access (e.g. `rows.remove`).
  */

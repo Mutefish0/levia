@@ -1,5 +1,6 @@
 import type { AtomicType } from "levia-js";
 import { parseSnippetWithOxc } from "../ast.js";
+import { parseJsStmts, type AstNode } from "../ast-builder.js";
 import type {
   ComponentIR,
   ContextDeclIR,
@@ -19,7 +20,7 @@ import type {
 export interface SetterInitHook {
   table: TableSpec;
   colName: string;
-  bucket: string[];
+  bucket: AstNode[];
   insertAt: number;
 }
 
@@ -27,14 +28,14 @@ export interface RecordInitHook {
   table: TableSpec;
   recColName: string;
   fields: Array<{ fieldName: string; colName: string; type: AtomicType }>;
-  bucket: string[];
+  bucket: AstNode[];
   insertAt: number;
 }
 
 export interface RecordSetterInitHook {
   table: TableSpec;
   recColName: string;
-  bucket: string[];
+  bucket: AstNode[];
   insertAt: number;
 }
 
@@ -159,10 +160,11 @@ export function createFlattenContext(
       name: suffix
         ? `${table.name}_${suffix}`
         : `${table.name}_seg${table.segmentIndices.length}`,
-      initLines: [],
+      initStmts: [],
       hookSteps: [],
       branchIds: [],
-      branchInitLines: new Map(),
+      branchInitStmts: new Map(),
+      initializedLists: new Set(),
       hosts: [],
       resources: [],
     };
@@ -188,14 +190,22 @@ export function createFlattenContext(
 export function getInitBucket(
   seg: SystemSegment,
   guard: HostGuardIR | undefined,
-): string[] {
-  if (!guard) return seg.initLines;
-  let bucket = seg.branchInitLines.get(guard.branchId);
+): AstNode[] {
+  if (!guard) return seg.initStmts;
+  let bucket = seg.branchInitStmts.get(guard.branchId);
   if (!bucket) {
     bucket = { then: [], else: [] };
-    seg.branchInitLines.set(guard.branchId, bucket);
+    seg.branchInitStmts.set(guard.branchId, bucket);
   }
   return guard.state === 1 ? bucket.then : bucket.else;
+}
+
+export function addInitStmt(
+  seg: SystemSegment,
+  guard: HostGuardIR | undefined,
+  ...stmts: AstNode[]
+): void {
+  getInitBucket(seg, guard).push(...stmts);
 }
 
 export function addInitLine(
@@ -203,7 +213,7 @@ export function addInitLine(
   guard: HostGuardIR | undefined,
   line: string,
 ): void {
-  getInitBucket(seg, guard).push(line);
+  getInitBucket(seg, guard).push(...parseJsStmts(line));
 }
 
 export function checkNoTopLevelListCalls(

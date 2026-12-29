@@ -1,8 +1,15 @@
-import type { SourceLoc } from "../ast-builder.js";
+import { walk } from "estree-walker";
+import {
+  b,
+  cloneAst,
+  parseJsExpr,
+  parseJsStmts,
+  type AstNode,
+  type SourceLoc,
+} from "../ast-builder.js";
 import type { HostGuardIR } from "../ir.js";
 import {
   branchGenCol,
-  coerceExpr,
   collectDepMasks,
   ensureAncestorIdCol,
   isExactInequalitySafe,
@@ -15,36 +22,49 @@ import {
 } from "../plan.js";
 import type { EmitContext } from "./types.js";
 
-export function emitAncestorIdCopies(
-  ctx: EmitContext,
+export function stampLocTree(node: AstNode, loc?: SourceLoc): AstNode {
+  if (!loc) return node;
+  walk(node as any, {
+    enter(n: any) {
+      if (!n.loc) n.loc = loc;
+    },
+  });
+  return node;
+}
+
+export function emitAncestorIdCopiesAst(
   childT: TableSpec,
   parentT: TableSpec,
   childRowVar: string,
   parentRowVar: string,
-  indent: string,
-): string[] {
-  const out: string[] = [];
-  for (const ancIdx of [...childT.ancestorIdCols].sort((a, b) => a - b)) {
+): AstNode[] {
+  const out: AstNode[] = [];
+  for (const ancIdx of [...childT.ancestorIdCols].sort((a, c) => a - c)) {
     const srcCol =
       parentT.parentTableIdx === ancIdx ? "__parentId" : `__ancId_${ancIdx}`;
     out.push(
-      `${indent}${childT.archVar}.cols.__ancId_${ancIdx}[${childRowVar}] = ${parentT.archVar}.cols.${srcCol}[${parentRowVar}];`,
+      b.exprStmt(
+        b.assign(
+          b.idx(b.memberChain(childT.archVar, "cols", `__ancId_${ancIdx}`), childRowVar),
+          b.idx(b.memberChain(parentT.archVar, "cols", srcCol), parentRowVar),
+        ),
+      ),
     );
   }
   return out;
 }
 
-export function emitDepDiff(
+export function emitDepDiffAst(
   ctx: EmitContext,
   deps: ColumnRef[],
   fromTableIdx: number,
   opDepMasks?: Map<string, { tableIdx: number; wordIdx: number; mask: number }>,
-): string {
+): AstNode {
   const { tables, tableColBits } = ctx.optimized;
-  if (deps.length === 0) return "false";
-  const rowDiff = deps
-    .map((d) => {
-      const prevAcc = makeRowAccessExpr(
+  if (deps.length === 0) return b.lit(false);
+  const diffNodes: AstNode[] = deps.map((d) => {
+    const prevAcc = parseJsExpr(
+      makeRowAccessExpr(
         tables,
         d.tableIdx,
         fromTableIdx,
@@ -52,8 +72,10 @@ export function emitDepDiff(
         "__r",
         "__id",
         false,
-      );
-      const currAcc = makeRowAccessExpr(
+      ),
+    );
+    const currAcc = parseJsExpr(
+      makeRowAccessExpr(
         tables,
         d.tableIdx,
         fromTableIdx,
@@ -61,87 +83,94 @@ export function emitDepDiff(
         "__r",
         "__id",
         false,
-      );
-      return isExactInequalitySafe(d.type)
-        ? `${prevAcc} !== ${currAcc}`
-        : `!Object.is(${prevAcc}, ${currAcc})`;
-    })
-    .join(" || ");
+      ),
+    );
+    return isExactInequalitySafe(d.type)
+      ? b.binary("!==", prevAcc, currAcc)
+      : b.unary("!", b.call(b.memberChain("Object", "is"), [prevAcc, currAcc]));
+  });
+  const rowDiff = b.foldLogical("||", diffNodes);
 
   if (opDepMasks) {
     const stepMasks = collectDepMasks(deps, tableColBits);
     if (stepMasks.size > 0 && !sameMaskMap(stepMasks, opDepMasks)) {
-      const maskCond = [...stepMasks.values()]
-        .map((m) => `(__dm_${m.tableIdx}_${m.wordIdx} & ${m.mask}) !== 0`)
-        .join(" || ");
-      return `(${maskCond}) && (${rowDiff})`;
+      const maskNodes = [...stepMasks.values()].map((m) =>
+        b.binary(
+          "!==",
+          b.binary("&", b.id(`__dm_${m.tableIdx}_${m.wordIdx}`), b.lit(m.mask)),
+          b.lit(0),
+        ),
+      );
+      return b.logical("&&", b.foldLogical("||", maskNodes), rowDiff);
     }
   }
   return rowDiff;
 }
 
-export function emitGuardCondition(
+export function emitGuardConditionAst(
   table: TableSpec,
   guard: HostGuardIR | undefined,
   colSuffix = "",
-): string {
-  if (!guard) return "true";
-  return `${table.archVar}.cols.${guard.branchId}${colSuffix}[__r] === ${guard.state}`;
+): AstNode {
+  if (!guard) return b.lit(true);
+  return b.binary(
+    "===",
+    b.idx(b.memberChain(table.archVar, "cols", `${guard.branchId}${colSuffix}`), "__r"),
+    b.lit(guard.state),
+  );
 }
 
-export function emitCommittedDiff(
+export function emitCommittedDiffAst(
   table: TableSpec,
   meta: DynamicHostPropMeta,
-  valExpr: string,
-): string {
-  const colAcc = `${table.archVar}.cols.${meta.committedColName}[__r]`;
+  valNode: AstNode,
+): AstNode {
+  const colAcc = b.idx(b.memberChain(table.archVar, "cols", meta.committedColName), "__r");
   if (meta.isBoolCommitted) {
-    return `(${colAcc} !== 0) !== (${valExpr})`;
+    return b.binary("!==", b.binary("!==", colAcc, b.lit(0)), valNode);
   }
   if (
     meta.committedColType === "ref" ||
     meta.committedColType === "f32" ||
     meta.committedColType === "f64"
   ) {
-    return `!Object.is(${colAcc}, ${valExpr})`;
+    return b.unary("!", b.call(b.memberChain("Object", "is"), [colAcc, valNode]));
   }
-  return `${colAcc} !== ${valExpr}`;
+  return b.binary("!==", colAcc, valNode);
 }
 
-export function emitCommittedWrite(
+export function emitCommittedWriteAst(
   table: TableSpec,
   meta: DynamicHostPropMeta,
-  valExpr: string,
-): string {
-  const colAcc = `${table.archVar}.cols.${meta.committedColName}[__r]`;
-  if (meta.isBoolCommitted) {
-    return `${colAcc} = (${valExpr}) ? 1 : 0;`;
-  }
-  return `${colAcc} = ${valExpr};`;
+  valNode: AstNode,
+  loc?: SourceLoc,
+): AstNode {
+  const colAcc = b.idx(b.memberChain(table.archVar, "cols", meta.committedColName), "__r");
+  const rhs = meta.isBoolCommitted ? b.cond(valNode, b.lit(1), b.lit(0)) : valNode;
+  return b.exprStmt(b.assign(colAcc, rhs), loc);
 }
 
-export function emitHostCreate(
+export function emitHostCreateAst(
   ctx: EmitContext,
   table: TableSpec,
   h: FlattenedHost,
   mode: "mount" | "commit",
-  indent: string,
   batchVar?: string,
-  pushLine?: (text: string, loc?: SourceLoc) => void,
-): string[] {
+  createLoc?: SourceLoc,
+): AstNode[] {
   const { tables } = ctx.optimized;
   const { backend, backendCtx, useTemplateFeature } = ctx;
-  const { hostTemplatesByRootKey, hostTemplateMemberToRootKey } =
-    ctx.templatePlan;
-  const out: string[] = [];
-  const emit = (text: string, loc?: SourceLoc) => {
-    if (pushLine) pushLine(text, loc);
-    else out.push(text);
-  };
+  const { hostTemplatesByRootKey } = ctx.templatePlan;
+  const out: AstNode[] = [];
+
   if (h.guard) {
     const gCol = branchGenCol(h.guard.branchId, h.guard.state);
-    emit(
-      `${indent}const __myGen_${h.guard.branchId} = ${table.archVar}.cols.${gCol}[__r];`,
+    out.push(
+      b.varDecl(
+        "const",
+        `__myGen_${h.guard.branchId}`,
+        b.idx(b.memberChain(table.archVar, "cols", gCol), "__r"),
+      ),
     );
   }
 
@@ -157,39 +186,50 @@ export function emitHostCreate(
     }
     const varName = depth === 1 ? "__pRow" : `__aRow_${targetT.index}`;
     const fkCol = depth === 1 ? "__parentId" : `__ancId_${targetT.index}`;
-    emit(
-      `${indent}const ${varName} = ${targetT.archVar}.idToRow[${table.archVar}.cols.${fkCol}[__r]];`,
+    out.push(
+      b.varDecl(
+        "const",
+        varName,
+        b.idx(
+          b.memberChain(targetT.archVar, "idToRow"),
+          b.idx(b.memberChain(table.archVar, "cols", fkCol), "__r"),
+        ),
+      ),
     );
     declaredAncestorRows.set(depth, varName);
     return varName;
   };
+
   if (h.parentHostCol) {
     parentArg = `${table.archVar}.cols.${h.parentHostCol}[__r]`;
   } else if (table.isLoop) {
-    let cur: typeof table = table;
+    let cur: TableSpec = table;
     let depth = 0;
     while (cur.isLoop && cur.parentTableIdx !== undefined) {
       depth++;
       const pTable = tables[cur.parentTableIdx];
       if (cur.parentHostCol) {
-        const rowVar = ensureAncestorRow(depth);
-        parentArg = `${rowVar} >= 0 ? ${pTable.archVar}.cols.${cur.parentHostCol}[${rowVar}] : undefined`;
+        if (depth >= 2) ensureAncestorIdCol(tables, table.index, pTable.index);
+        const aRow = ensureAncestorRow(depth);
+        parentArg = `${aRow} >= 0 ? ${pTable.archVar}.cols.${cur.parentHostCol}[${aRow}] : undefined`;
         break;
       }
       cur = pTable;
     }
   }
-  if (mode === "commit" && h.nextSiblingHostCol) {
-    beforeArg = `${table.archVar}.cols.${h.nextSiblingHostCol}[__r]`;
-  } else if (mode === "commit" && table.isLoop && !h.parentHostCol) {
-    let cur: typeof table = table;
+
+  if (h.nextSiblingHostCol) {
+    beforeArg = `${table.archVar}.cols.${h.nextSiblingHostCol}[__r] ?? undefined`;
+  } else if (table.isLoop && !h.parentHostCol) {
+    let cur: TableSpec = table;
     let depth = 0;
     while (cur.isLoop && cur.parentTableIdx !== undefined) {
       depth++;
       const pTable = tables[cur.parentTableIdx];
       if (cur.anchorHostCol) {
-        const rowVar = ensureAncestorRow(depth);
-        beforeArg = `${rowVar} >= 0 ? ${pTable.archVar}.cols.${cur.anchorHostCol}[${rowVar}] : null`;
+        if (depth >= 2) ensureAncestorIdCol(tables, table.index, pTable.index);
+        const aRow = ensureAncestorRow(depth);
+        beforeArg = `${aRow} >= 0 ? (${pTable.archVar}.cols.${cur.anchorHostCol}[${aRow}] ?? undefined) : undefined`;
         break;
       }
       if (cur.parentHostCol) break;
@@ -197,10 +237,81 @@ export function emitHostCreate(
     }
   }
 
-  const tmpl = hostTemplatesByRootKey.get(`${table.index}:${h.colName}`);
+  const pushBackendCode = (
+    code: string,
+    loc?: SourceLoc,
+    onlyFirstStmt = false,
+  ) => {
+    const stmts = parseJsStmts(code);
+    for (let i = 0; i < stmts.length; i++) {
+      const st = stmts[i];
+      if (loc && (!onlyFirstStmt || i === 0)) {
+        out.push(
+          onlyFirstStmt
+            ? Object.assign(st, { loc: { start: loc.start, end: loc.start } })
+            : stampLocTree(st, loc),
+        );
+      } else {
+        out.push(st);
+      }
+    }
+  };
+
+  const pushBackendSetPropAst = (
+    hostExpr: string,
+    tag: string | undefined,
+    propName: string,
+    isEvent: boolean,
+    expr: string,
+    valAst: AstNode,
+    fallbackLoc?: SourceLoc,
+  ) => {
+    if (isEvent && table.isLoop) {
+      const directCode = backend.emitSetProp(backendCtx, {
+        hostExpr,
+        tag,
+        propName,
+        valueExpr: expr,
+        isEvent,
+        phase: "mount",
+      });
+      if (!directCode.includes(expr)) {
+        pushBackendCode(directCode, fallbackLoc);
+        return;
+      }
+    }
+    const PLACEHOLDER = "__LEVIA_PROP_VAL__";
+    const code = backend.emitSetProp(backendCtx, {
+      hostExpr,
+      tag,
+      propName,
+      valueExpr: PLACEHOLDER,
+      isEvent,
+      phase: "mount",
+    });
+    for (const st of parseJsStmts(code)) {
+      let replaced = false;
+      const spliced = walk(st as any, {
+        enter(node: any) {
+          if (node.type === "Identifier" && node.name === PLACEHOLDER) {
+            replaced = true;
+            this.replace(cloneAst(valAst) as any);
+            this.skip();
+          }
+        },
+      }) as AstNode;
+      if (!spliced.loc && fallbackLoc) spliced.loc = fallbackLoc;
+      out.push(replaced ? spliced : stampLocTree(spliced, fallbackLoc));
+    }
+  };
+
+  const tmpl = useTemplateFeature
+    ? hostTemplatesByRootKey.get(`${table.index}:${h.colName}`)
+    : undefined;
+
   if (tmpl) {
-    const inst = backend.emitInstantiateTemplate!(backendCtx, tmpl, "__h", indent);
-    for (const l of inst.lines) emit(l);
+    const inst = backend.emitInstantiateTemplate!(backendCtx, tmpl, "__h", "");
+    pushBackendCode(inst.lines.join("\n"), createLoc, true);
     const clearWordMasks = new Map<string, number>();
 
     for (const ns of tmpl.nodes) {
@@ -208,109 +319,151 @@ export function emitHostCreate(
       const nodeExpr = inst.slotExprs[ns.slot];
       for (const p of ns.runtimeProps) {
         const expr = mode === "mount" ? p.mountCode : p.sysCode;
+        const propAst = mode === "mount" ? p.mountAst : p.sysAst;
         if (p.dynamicMeta) {
           const vName = `__v${p.dynamicMeta.propIdx}`;
-          emit(`${indent}const ${vName} = ${expr};`, p.loc);
-          emit(`${indent}${emitCommittedWrite(table, p.dynamicMeta, vName)}`, p.loc);
-          emit(
-            `${indent}${backend.emitSetProp(backendCtx, {
+          const valNode = propAst ? cloneAst(propAst) : stampLocTree(parseJsExpr(expr), p.loc);
+          out.push(b.varDecl("const", vName, valNode, valNode.loc ?? p.loc));
+          out.push(emitCommittedWriteAst(table, p.dynamicMeta, b.id(vName), p.loc));
+          pushBackendCode(
+            backend.emitSetProp(backendCtx, {
               hostExpr: nodeExpr,
               tag: ns.host.tag,
               propName: p.propName,
               valueExpr: vName,
               isEvent: p.isEvent,
               phase: "mount",
-            })}`,
+            }),
             p.loc,
           );
           clearWordMasks.set(
             p.dynamicMeta.dirtyColName,
             (clearWordMasks.get(p.dynamicMeta.dirtyColName) ?? 0) | p.dynamicMeta.bitMask,
           );
+        } else if (propAst) {
+          pushBackendSetPropAst(
+            nodeExpr,
+            ns.host.tag,
+            p.propName,
+            p.isEvent,
+            expr,
+            propAst,
+            p.loc,
+          );
         } else {
-          emit(
-            `${indent}${backend.emitSetProp(backendCtx, {
+          pushBackendCode(
+            backend.emitSetProp(backendCtx, {
               hostExpr: nodeExpr,
               tag: ns.host.tag,
               propName: p.propName,
               valueExpr: expr,
               isEvent: p.isEvent,
               phase: "mount",
-            })}`,
+            }),
             p.loc,
           );
         }
       }
       if (ns.needsCol) {
-        emit(`${indent}${table.archVar}.cols.${ns.host.colName}[__r] = ${nodeExpr};`);
+        out.push(
+          b.exprStmt(
+            b.assign(
+              b.idx(b.memberChain(table.archVar, "cols", ns.host.colName), "__r"),
+              parseJsExpr(nodeExpr),
+            ),
+          ),
+        );
       }
     }
 
     for (const [dCol, mask] of clearWordMasks) {
-      emit(`${indent}${table.archVar}.cols.${dCol}[__r] &= ~${mask};`);
+      out.push(
+        b.exprStmt(
+          b.assign(
+            b.idx(b.memberChain(table.archVar, "cols", dCol), "__r"),
+            b.unary("~", b.lit(mask)),
+            "&=",
+          ),
+        ),
+      );
     }
-    for (const l of backend.emitInsertHost!(
-      backendCtx,
-      "__h",
-      parentArg,
-      beforeArg,
-      indent,
-      batchVar,
-    )) {
-      emit(l);
-    }
+    pushBackendCode(
+      backend
+        .emitInsertHost!(backendCtx, "__h", parentArg, beforeArg, "", batchVar)
+        .join("\n"),
+    );
     return out;
   }
 
-  for (const l of backend.emitCreateHost(backendCtx, {
-    targetVar: "__h",
-    tag: h.tag,
-    parentExpr: parentArg,
-    beforeExpr: beforeArg,
-    indent,
-    batchVar,
-  })) {
-    emit(l);
-  }
+  pushBackendCode(
+    backend
+      .emitCreateHost(backendCtx, {
+        targetVar: "__h",
+        tag: h.tag,
+        parentExpr: parentArg,
+        beforeExpr: beforeArg,
+        indent: "",
+        batchVar,
+      })
+      .join("\n"),
+    createLoc,
+    true,
+  );
   const clearWordMasks = new Map<string, number>();
   for (const p of h.props) {
     const expr = mode === "mount" ? p.mountCode : p.sysCode;
+    const propAst = mode === "mount" ? p.mountAst : p.sysAst;
     if (p.dynamicMeta) {
       const vName = `__v${p.dynamicMeta.propIdx}`;
-      emit(`${indent}const ${vName} = ${expr};`, p.loc);
-      emit(`${indent}${emitCommittedWrite(table, p.dynamicMeta, vName)}`, p.loc);
-      emit(
-        `${indent}${backend.emitSetProp(backendCtx, {
+      const valNode = propAst ? cloneAst(propAst) : stampLocTree(parseJsExpr(expr), p.loc);
+      out.push(b.varDecl("const", vName, valNode, valNode.loc ?? p.loc));
+      out.push(emitCommittedWriteAst(table, p.dynamicMeta, b.id(vName), p.loc));
+      pushBackendCode(
+        backend.emitSetProp(backendCtx, {
           hostExpr: "__h",
           tag: h.tag,
           propName: p.propName,
           valueExpr: vName,
           isEvent: p.isEvent,
           phase: "mount",
-        })}`,
+        }),
         p.loc,
       );
       clearWordMasks.set(
         p.dynamicMeta.dirtyColName,
         (clearWordMasks.get(p.dynamicMeta.dirtyColName) ?? 0) | p.dynamicMeta.bitMask,
       );
+    } else if (propAst) {
+      pushBackendSetPropAst("__h", h.tag, p.propName, p.isEvent, expr, propAst, p.loc);
     } else {
-      emit(
-        `${indent}${backend.emitSetProp(backendCtx, {
+      pushBackendCode(
+        backend.emitSetProp(backendCtx, {
           hostExpr: "__h",
           tag: h.tag,
           propName: p.propName,
           valueExpr: expr,
           isEvent: p.isEvent,
           phase: "mount",
-        })}`,
+        }),
         p.loc,
       );
     }
   }
   for (const [dCol, mask] of clearWordMasks) {
-    emit(`${indent}${table.archVar}.cols.${dCol}[__r] &= ~${mask};`);
+    out.push(
+      b.exprStmt(
+        b.assign(
+          b.idx(b.memberChain(table.archVar, "cols", dCol), "__r"),
+          b.unary("~", b.lit(mask)),
+          "&=",
+        ),
+      ),
+    );
   }
-  emit(`${indent}${table.archVar}.cols.${h.colName}[__r] = __h;`);
+  out.push(
+    b.exprStmt(
+      b.assign(b.idx(b.memberChain(table.archVar, "cols", h.colName), "__r"), b.id("__h")),
+    ),
+  );
   return out;
 }

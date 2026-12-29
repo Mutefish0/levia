@@ -1,4 +1,5 @@
 import type { ComponentIR, ContextDeclIR, ForLoopIR } from "../ir.js";
+import { parseJsStmts } from "../ast-builder.js";
 import { formatColRead, type FlattenedProgram } from "../plan.js";
 import {
   createFlattenContext,
@@ -55,7 +56,9 @@ export function flattenProgram(
       h.bucket.splice(
         h.insertAt,
         0,
-        `${h.table.archVar}.cols.${setterCol}[__r] = (__v) => typeof __v === "function" ? ${h.table.name}_update_${h.colName}(__id, __myGen, __v) : ${h.table.name}_set_${h.colName}(__id, __myGen, __v);`,
+        ...parseJsStmts(
+          `${h.table.archVar}.cols.${setterCol}[__r] = (__v) => typeof __v === "function" ? ${h.table.name}_update_${h.colName}(__id, __myGen, __v) : ${h.table.name}_set_${h.colName}(__id, __myGen, __v);`,
+        ),
       );
     }
   }
@@ -66,7 +69,9 @@ export function flattenProgram(
       h.bucket.splice(
         h.insertAt,
         0,
-        `${h.table.archVar}.cols.${setterCol}[__r] = (__v) => typeof __v === "function" ? ${h.table.name}_update_rec_${h.recColName}(__id, __myGen, __v) : ${h.table.name}_set_rec_${h.recColName}(__id, __myGen, __v);`,
+        ...parseJsStmts(
+          `${h.table.archVar}.cols.${setterCol}[__r] = (__v) => typeof __v === "function" ? ${h.table.name}_update_rec_${h.recColName}(__id, __myGen, __v) : ${h.table.name}_set_rec_${h.recColName}(__id, __myGen, __v);`,
+        ),
       );
     }
   }
@@ -84,7 +89,7 @@ export function flattenProgram(
       h.bucket.splice(
         h.insertAt,
         0,
-        `${h.table.archVar}.cols.${recCol}[__r] = { ${propsInit} };`,
+        ...parseJsStmts(`${h.table.archVar}.cols.${recCol}[__r] = { ${propsInit} };`),
       );
     }
   }
