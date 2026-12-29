@@ -3,7 +3,10 @@ import { useMemo, useState } from "levia-js";
 
 export function Counter() {
   const [count, setCount] = useState<number>(0);
-  const doubled = useMemo<number>(() => count * 2);
+  const doubled = useMemo<number>(() => {
+    console.log("Calculating doubled value");
+    return count * 2;
+  });
 
   return (
     <div className="card">

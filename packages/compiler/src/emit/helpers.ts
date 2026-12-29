@@ -1,3 +1,4 @@
+import type { SourceLoc } from "../ast-builder.js";
 import type { HostGuardIR } from "../ir.js";
 import {
   branchGenCol,
@@ -126,15 +127,20 @@ export function emitHostCreate(
   mode: "mount" | "commit",
   indent: string,
   batchVar?: string,
+  pushLine?: (text: string, loc?: SourceLoc) => void,
 ): string[] {
   const { tables } = ctx.optimized;
   const { backend, backendCtx, useTemplateFeature } = ctx;
   const { hostTemplatesByRootKey, hostTemplateMemberToRootKey } =
     ctx.templatePlan;
   const out: string[] = [];
+  const emit = (text: string, loc?: SourceLoc) => {
+    if (pushLine) pushLine(text, loc);
+    else out.push(text);
+  };
   if (h.guard) {
     const gCol = branchGenCol(h.guard.branchId, h.guard.state);
-    out.push(
+    emit(
       `${indent}const __myGen_${h.guard.branchId} = ${table.archVar}.cols.${gCol}[__r];`,
     );
   }
@@ -151,7 +157,7 @@ export function emitHostCreate(
     }
     const varName = depth === 1 ? "__pRow" : `__aRow_${targetT.index}`;
     const fkCol = depth === 1 ? "__parentId" : `__ancId_${targetT.index}`;
-    out.push(
+    emit(
       `${indent}const ${varName} = ${targetT.archVar}.idToRow[${table.archVar}.cols.${fkCol}[__r]];`,
     );
     declaredAncestorRows.set(depth, varName);
@@ -194,7 +200,7 @@ export function emitHostCreate(
   const tmpl = hostTemplatesByRootKey.get(`${table.index}:${h.colName}`);
   if (tmpl) {
     const inst = backend.emitInstantiateTemplate!(backendCtx, tmpl, "__h", indent);
-    out.push(...inst.lines);
+    for (const l of inst.lines) emit(l);
     const clearWordMasks = new Map<string, number>();
 
     for (const ns of tmpl.nodes) {
@@ -204,9 +210,9 @@ export function emitHostCreate(
         const expr = mode === "mount" ? p.mountCode : p.sysCode;
         if (p.dynamicMeta) {
           const vName = `__v${p.dynamicMeta.propIdx}`;
-          out.push(`${indent}const ${vName} = ${expr};`);
-          out.push(`${indent}${emitCommittedWrite(table, p.dynamicMeta, vName)}`);
-          out.push(
+          emit(`${indent}const ${vName} = ${expr};`, p.loc);
+          emit(`${indent}${emitCommittedWrite(table, p.dynamicMeta, vName)}`, p.loc);
+          emit(
             `${indent}${backend.emitSetProp(backendCtx, {
               hostExpr: nodeExpr,
               tag: ns.host.tag,
@@ -215,13 +221,14 @@ export function emitHostCreate(
               isEvent: p.isEvent,
               phase: "mount",
             })}`,
+            p.loc,
           );
           clearWordMasks.set(
             p.dynamicMeta.dirtyColName,
             (clearWordMasks.get(p.dynamicMeta.dirtyColName) ?? 0) | p.dynamicMeta.bitMask,
           );
         } else {
-          out.push(
+          emit(
             `${indent}${backend.emitSetProp(backendCtx, {
               hostExpr: nodeExpr,
               tag: ns.host.tag,
@@ -230,48 +237,49 @@ export function emitHostCreate(
               isEvent: p.isEvent,
               phase: "mount",
             })}`,
+            p.loc,
           );
         }
       }
       if (ns.needsCol) {
-        out.push(`${indent}${table.archVar}.cols.${ns.host.colName}[__r] = ${nodeExpr};`);
+        emit(`${indent}${table.archVar}.cols.${ns.host.colName}[__r] = ${nodeExpr};`);
       }
     }
 
     for (const [dCol, mask] of clearWordMasks) {
-      out.push(`${indent}${table.archVar}.cols.${dCol}[__r] &= ~${mask};`);
+      emit(`${indent}${table.archVar}.cols.${dCol}[__r] &= ~${mask};`);
     }
-    out.push(
-      ...backend.emitInsertHost!(
-        backendCtx,
-        "__h",
-        parentArg,
-        beforeArg,
-        indent,
-        batchVar,
-      ),
-    );
+    for (const l of backend.emitInsertHost!(
+      backendCtx,
+      "__h",
+      parentArg,
+      beforeArg,
+      indent,
+      batchVar,
+    )) {
+      emit(l);
+    }
     return out;
   }
 
-  out.push(
-    ...backend.emitCreateHost(backendCtx, {
-      targetVar: "__h",
-      tag: h.tag,
-      parentExpr: parentArg,
-      beforeExpr: beforeArg,
-      indent,
-      batchVar,
-    }),
-  );
+  for (const l of backend.emitCreateHost(backendCtx, {
+    targetVar: "__h",
+    tag: h.tag,
+    parentExpr: parentArg,
+    beforeExpr: beforeArg,
+    indent,
+    batchVar,
+  })) {
+    emit(l);
+  }
   const clearWordMasks = new Map<string, number>();
   for (const p of h.props) {
     const expr = mode === "mount" ? p.mountCode : p.sysCode;
     if (p.dynamicMeta) {
       const vName = `__v${p.dynamicMeta.propIdx}`;
-      out.push(`${indent}const ${vName} = ${expr};`);
-      out.push(`${indent}${emitCommittedWrite(table, p.dynamicMeta, vName)}`);
-      out.push(
+      emit(`${indent}const ${vName} = ${expr};`, p.loc);
+      emit(`${indent}${emitCommittedWrite(table, p.dynamicMeta, vName)}`, p.loc);
+      emit(
         `${indent}${backend.emitSetProp(backendCtx, {
           hostExpr: "__h",
           tag: h.tag,
@@ -280,13 +288,14 @@ export function emitHostCreate(
           isEvent: p.isEvent,
           phase: "mount",
         })}`,
+        p.loc,
       );
       clearWordMasks.set(
         p.dynamicMeta.dirtyColName,
         (clearWordMasks.get(p.dynamicMeta.dirtyColName) ?? 0) | p.dynamicMeta.bitMask,
       );
     } else {
-      out.push(
+      emit(
         `${indent}${backend.emitSetProp(backendCtx, {
           hostExpr: "__h",
           tag: h.tag,
@@ -295,12 +304,13 @@ export function emitHostCreate(
           isEvent: p.isEvent,
           phase: "mount",
         })}`,
+        p.loc,
       );
     }
   }
   for (const [dCol, mask] of clearWordMasks) {
-    out.push(`${indent}${table.archVar}.cols.${dCol}[__r] &= ~${mask};`);
+    emit(`${indent}${table.archVar}.cols.${dCol}[__r] &= ~${mask};`);
   }
-  out.push(`${indent}${table.archVar}.cols.${h.colName}[__r] = __h;`);
+  emit(`${indent}${table.archVar}.cols.${h.colName}[__r] = __h;`);
   return out;
 }

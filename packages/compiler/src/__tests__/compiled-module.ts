@@ -19,7 +19,7 @@ export function loadCompiled(code: string) {
     (m) => m[1],
   );
   const js = code
-    .replace(/^import (.*) from "levia-js";/m, "const $1 = rt;")
+    .replace(/^import ([\s\S]*?) from ["']levia-js["'];/m, "const $1 = rt;")
     .replace(/export /g, "");
   const mod = new Function("rt", js + "\nreturn {" + names.join(",") + "}")(
     runtime,

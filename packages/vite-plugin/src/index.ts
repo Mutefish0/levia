@@ -234,7 +234,7 @@ export function levia(options: LeviaPluginOptions = {}): Plugin {
 
       return {
         code: result.code,
-        map: null,
+        map: result.map ?? null,
       };
     },
 

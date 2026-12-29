@@ -1,6 +1,7 @@
 import { analyze, type Scope } from "periscopic";
 import isReference from "is-reference";
 import { walk } from "estree-walker";
+import { parseJsExpr, printExpr, type AstNode } from "./ast-builder.js";
 
 export type WriteContext = "pipeline" | "external";
 export type NextPolicy = "callback" | "init" | "readonly";
@@ -83,15 +84,10 @@ export interface ReactiveRewriteOptions {
 }
 
 export interface ReactiveRewriteResult {
+  ast: AstNode;
   code: string;
   reads: Set<string>;
   writes: Map<string, Set<WriteContext>>;
-}
-
-interface Patch {
-  start: number;
-  end: number;
-  replacement: string;
 }
 
 const PURE_TS_TYPE_NODES = new Set<string>([
@@ -189,29 +185,15 @@ function collectSwitchLexicalNames(switchNode: any): Set<string> {
   return names;
 }
 
-function applyPatches(
-  source: string,
-  baseOffset: number,
-  endOffset: number,
-  patches: Patch[],
-): string {
-  const slice = source.slice(baseOffset, endOffset);
-  if (patches.length === 0) return slice;
-
-  patches.sort((a, b) => b.start - a.start);
-  let result = slice;
-  for (const patch of patches) {
-    const relStart = patch.start - baseOffset;
-    const relEnd = patch.end - baseOffset;
-    result =
-      result.slice(0, relStart) + patch.replacement + result.slice(relEnd);
-  }
-  return result;
+function parseReplacementExpr(code: string, loc?: any): AstNode {
+  const node = parseJsExpr(code);
+  if (loc) node.loc = loc;
+  return node;
 }
 
 export function rewriteScopeAware(
   ast: any,
-  source: string,
+  _source: string,
   options: ReactiveRewriteOptions,
 ): ReactiveRewriteResult {
   const analyzed = analyze(ast);
@@ -294,13 +276,12 @@ export function rewriteScopeAware(
     startScope: Scope,
     startFnDepth: number,
     startExtraShadows: ReadonlyArray<ReadonlySet<string>>,
-    patches: Patch[],
     paramOverride?: {
       name: string;
       resolveField: (fieldName: string) => string | undefined;
       onEscape: () => void;
     },
-  ): void {
+  ): any {
     let currentScope = startScope;
     let fnDepth = startFnDepth;
     const scopeStack: Scope[] = [];
@@ -310,7 +291,6 @@ export function rewriteScopeAware(
 
     function isParamOverride(name: string): boolean {
       if (!paramOverride || name !== paramOverride.name) return false;
-      // Not shadowed by an inner scope inside subRoot
       for (let i = extraShadows.length - 1; i >= 0; i--) {
         if (extraShadows[i].has(name)) return false;
       }
@@ -318,7 +298,7 @@ export function rewriteScopeAware(
       return owner === startScope || owner === reactiveOwnerScope;
     }
 
-    walk(subRoot, {
+    return walk(subRoot, {
       enter(node: any, parent: any) {
         if (!node || typeof node.type !== "string") return;
 
@@ -330,12 +310,12 @@ export function rewriteScopeAware(
 
         // 2. SwitchStatement: discriminant 属于外层作用域，case 内的 let/const 属于 switch 块作用域
         if (node.type === "SwitchStatement") {
-          walkSubtree(
+          node.discriminant = walkSubtree(
             node.discriminant,
             currentScope,
             fnDepth,
             extraShadows,
-            patches,
+            paramOverride,
           );
           const switchNames = collectSwitchLexicalNames(node);
           const nextExtra =
@@ -343,8 +323,14 @@ export function rewriteScopeAware(
               ? [...extraShadows, switchNames]
               : extraShadows;
           const switchScope = scopeMap.get(node) ?? currentScope;
-          for (const c of node.cases ?? []) {
-            walkSubtree(c, switchScope, fnDepth, nextExtra, patches);
+          for (let i = 0; i < (node.cases ?? []).length; i++) {
+            node.cases[i] = walkSubtree(
+              node.cases[i],
+              switchScope,
+              fnDepth,
+              nextExtra,
+              paramOverride,
+            );
           }
           this.skip();
           return;
@@ -456,18 +442,16 @@ export function rewriteScopeAware(
                 ctx,
                 {
                   rewriteExpr(subNode, extraOverrides) {
-                    const subPatches: Patch[] = [];
                     let paramEscaped = false;
                     const subScope = scopeMap.get(subNode) ?? currentScope;
                     const nextExtra = extraOverrides?.shadowParam
                       ? [...extraShadows, new Set([extraOverrides.shadowParam])]
                       : extraShadows;
-                    walkSubtree(
+                    const rewrittenNode = walkSubtree(
                       subNode,
                       subScope,
                       fnDepth,
                       extraOverrides?.resolveParamField ? extraShadows : nextExtra,
-                      subPatches,
                       extraOverrides?.shadowParam &&
                         extraOverrides?.resolveParamField
                         ? {
@@ -480,12 +464,7 @@ export function rewriteScopeAware(
                         : undefined,
                     );
                     return {
-                      code: applyPatches(
-                        source,
-                        subNode.start,
-                        subNode.end,
-                        subPatches,
-                      ),
+                      code: printExpr(rewrittenNode),
                       paramEscaped,
                     };
                   },
@@ -493,19 +472,20 @@ export function rewriteScopeAware(
               );
               if (recordReplacement !== undefined) {
                 recordWrite(setterKey, ctx);
-                patches.push({
-                  start: node.start,
-                  end: node.end,
-                  replacement: recordReplacement,
-                });
+                this.replace(parseReplacementExpr(recordReplacement, node.loc) as any);
                 this.skip();
                 return;
               }
             }
 
-            const argPatches: Patch[] = [];
-            walkSubtree(arg, currentScope, fnDepth, extraShadows, argPatches);
-            const argCode = applyPatches(source, arg.start, arg.end, argPatches);
+            const rewrittenArg = walkSubtree(
+              arg,
+              currentScope,
+              fnDepth,
+              extraShadows,
+              paramOverride,
+            );
+            const argCode = printExpr(rewrittenArg);
 
             recordWrite(setterKey, ctx);
             const isUpdaterFn =
@@ -518,17 +498,19 @@ export function rewriteScopeAware(
                   `[Levia Compiler] Functional updater "${setterLabel}((staged) => ...)" is not supported in this context.`,
                 );
               }
-              patches.push({
-                start: node.start,
-                end: node.end,
-                replacement: options.emitUpdateFn(setterKey, argCode, ctx),
-              });
+              this.replace(
+                parseReplacementExpr(
+                  options.emitUpdateFn(setterKey, argCode, ctx),
+                  node.loc,
+                ) as any,
+              );
             } else {
-              patches.push({
-                start: node.start,
-                end: node.end,
-                replacement: options.emitAssign(setterKey, "=", argCode, ctx),
-              });
+              this.replace(
+                parseReplacementExpr(
+                  options.emitAssign(setterKey, "=", argCode, ctx),
+                  node.loc,
+                ) as any,
+              );
             }
             this.skip();
             return;
@@ -630,21 +612,21 @@ export function rewriteScopeAware(
               throwSetterAsValue(name);
             }
             const setterKey = options.setterVars!.get(name)!;
-            patches.push({
-              start: node.start,
-              end: node.end,
-              replacement: `${name}: ${options.emitSetterValue(setterKey, fnDepth > 0)}`,
-            });
+            node.shorthand = false;
+            node.value = parseReplacementExpr(
+              options.emitSetterValue(setterKey, fnDepth > 0),
+              node.value.loc,
+            );
             this.skip();
             return;
           }
           if (isReactive(name, currentScope, extraShadows)) {
             reads.add(name);
-            patches.push({
-              start: node.start,
-              end: node.end,
-              replacement: `${name}: ${options.emitRead(name, fnDepth > 0)}`,
-            });
+            node.shorthand = false;
+            node.value = parseReplacementExpr(
+              options.emitRead(name, fnDepth > 0),
+              node.value.loc,
+            );
             this.skip();
             return;
           }
@@ -661,7 +643,7 @@ export function rewriteScopeAware(
         ) {
           const rep = paramOverride.resolveField(node.property.name);
           if (rep !== undefined) {
-            patches.push({ start: node.start, end: node.end, replacement: rep });
+            this.replace(parseReplacementExpr(rep, node.loc) as any);
             this.skip();
             return;
           }
@@ -686,7 +668,7 @@ export function rewriteScopeAware(
             fnDepth > 0,
           );
           if (replacement) {
-            patches.push({ start: node.start, end: node.end, replacement });
+            this.replace(parseReplacementExpr(replacement, node.loc) as any);
             this.skip();
             return;
           }
@@ -707,7 +689,7 @@ export function rewriteScopeAware(
             fnDepth > 0,
           );
           if (replacement) {
-            patches.push({ start: node.start, end: node.end, replacement });
+            this.replace(parseReplacementExpr(replacement, node.loc) as any);
             this.skip();
             return;
           }
@@ -729,11 +711,12 @@ export function rewriteScopeAware(
               throwSetterAsValue(node.name);
             }
             const setterKey = options.setterVars!.get(node.name)!;
-            patches.push({
-              start: node.start,
-              end: node.end,
-              replacement: options.emitSetterValue(setterKey, fnDepth > 0),
-            });
+            this.replace(
+              parseReplacementExpr(
+                options.emitSetterValue(setterKey, fnDepth > 0),
+                node.loc,
+              ) as any,
+            );
             this.skip();
             return;
           }
@@ -747,11 +730,12 @@ export function rewriteScopeAware(
               );
             }
             reads.add(node.name);
-            patches.push({
-              start: node.start,
-              end: node.end,
-              replacement: options.emitRead(node.name, fnDepth > 0),
-            });
+            this.replace(
+              parseReplacementExpr(
+                options.emitRead(node.name, fnDepth > 0),
+                node.loc,
+              ) as any,
+            );
             this.skip();
             return;
           }
@@ -770,7 +754,9 @@ export function rewriteScopeAware(
         }
         pushedExtraCount.push(extraAdded);
 
-        const isNestedFn = node !== ast && FUNCTION_NODES.has(node.type);
+        const isNestedFn =
+          (node !== ast || reactiveOwnerScope === null) &&
+          FUNCTION_NODES.has(node.type);
         if (isNestedFn) {
           fnDepth++;
           pushedFnFlags.push(true);
@@ -798,11 +784,11 @@ export function rewriteScopeAware(
     });
   }
 
-  const rootPatches: Patch[] = [];
-  walkSubtree(ast, analyzed.scope, 0, [], rootPatches);
+  const transformedAst = walkSubtree(ast, analyzed.scope, 0, []);
 
   return {
-    code: applyPatches(source, ast.start, ast.end, rootPatches),
+    ast: transformedAst,
+    code: printExpr(transformedAst),
     reads,
     writes,
   };

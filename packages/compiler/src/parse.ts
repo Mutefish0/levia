@@ -1,5 +1,6 @@
 import type { AtomicType } from "levia-js";
 import { isAtomicExpression, parseTsxModule } from "./ast.js";
+import { LineIndex, type SourceLoc } from "./ast-builder.js";
 import type {
   AtomicDeclIR,
   ChildComponentIR,
@@ -853,6 +854,34 @@ interface RenderCollector {
   branches: IfBranchIR[];
   loops: ForLoopIR[];
   templateOrder: TemplateOrderItemIR[];
+  lineIndex?: LineIndex;
+}
+
+function getCallbackInnerLoc(
+  fnNode: any,
+  lineIndex?: LineIndex,
+): SourceLoc | undefined {
+  if (!lineIndex) return undefined;
+  const unwrapped = unwrapParens(fnNode);
+  if (
+    unwrapped?.type === "ArrowFunctionExpression" ||
+    unwrapped?.type === "FunctionExpression"
+  ) {
+    const body = unwrapped.body;
+    if (body?.type === "BlockStatement" && body.body?.length > 0) {
+      const first = body.body[0];
+      if (typeof first.start === "number" && typeof first.end === "number") {
+        return lineIndex.locFor(first.start, first.end);
+      }
+    }
+    if (typeof body?.start === "number" && typeof body?.end === "number") {
+      return lineIndex.locFor(body.start, body.end);
+    }
+  }
+  if (typeof unwrapped?.start === "number" && typeof unwrapped?.end === "number") {
+    return lineIndex.locFor(unwrapped.start, unwrapped.end);
+  }
+  return undefined;
 }
 
 function collectJsxNode(
@@ -1121,10 +1150,24 @@ function collectJsxNode(
         }
         const propName = attr.name.name;
         const expr = extractJsxPropValue(attr, source);
+        const isEv = isEventPropName(propName);
+        let propLoc: SourceLoc | undefined;
+        if (out.lineIndex) {
+          const valNode =
+            attr.value?.type === "JSXExpressionContainer"
+              ? attr.value.expression
+              : attr.value ?? attr;
+          propLoc = isEv
+            ? getCallbackInnerLoc(valNode, out.lineIndex)
+            : typeof valNode?.start === "number" && typeof valNode?.end === "number"
+              ? out.lineIndex.locFor(valNode.start, valNode.end)
+              : undefined;
+        }
         props.push({
           propName,
           expr,
-          ...(isEventPropName(propName) ? { isEvent: true } : {}),
+          ...(isEv ? { isEvent: true } : {}),
+          ...(propLoc ? { loc: propLoc } : {}),
         });
       }
       // Fast path: if all non-empty children are pure text / scalar expressions (no elements/components),
@@ -1132,6 +1175,7 @@ function collectJsxNode(
       const textParts: Array<
         { kind: "text"; value: string } | { kind: "expr"; code: string }
       > = [];
+      let firstTextExprLoc: SourceLoc | undefined;
       let allTextOrScalar = true;
       for (const child of jsxChildren) {
         if (child.type === "JSXText") {
@@ -1155,6 +1199,14 @@ function collectJsxNode(
               `[Levia] Dynamic JSX expression "{${slice(source, inner)}}" is forbidden in "${scopeName}". Use <If when={...}> for conditionals and <List of={...}> for lists.`,
             );
           }
+          if (
+            !firstTextExprLoc &&
+            out.lineIndex &&
+            typeof inner?.start === "number" &&
+            typeof inner?.end === "number"
+          ) {
+            firstTextExprLoc = out.lineIndex.locFor(inner.start, inner.end);
+          }
           textParts.push({ kind: "expr", code: slice(source, inner) });
           continue;
         }
@@ -1171,6 +1223,7 @@ function collectJsxNode(
         props.push({
           propName: "textContent",
           expr: formatTextPartsExpr(textParts),
+          ...(firstTextExprLoc ? { loc: firstTextExprLoc } : {}),
         });
       }
 
@@ -1272,6 +1325,12 @@ function parseComponentFunction(
     }
   }
 
+  const lineIndex = new LineIndex(source);
+  const locOf = (node: any) =>
+    typeof node?.start === "number" && typeof node?.end === "number"
+      ? lineIndex.locFor(node.start, node.end)
+      : undefined;
+
   const atomics: AtomicDeclIR[] = [];
   const records: RecordDeclIR[] = [];
   const memos: MemoDeclIR[] = [];
@@ -1363,6 +1422,7 @@ function parseComponentFunction(
                 ...(setterName ? { setterName } : {}),
                 type: scalarType,
                 initExpr: slice(source, initExpr.arguments[0]),
+                loc: locOf(initExpr),
               });
             } else {
               const fields = extractRecordFields(
@@ -1387,6 +1447,7 @@ function parseComponentFunction(
                 ...(setterName ? { setterName } : {}),
                 fields,
                 initExpr: slice(source, initExpr.arguments[0]),
+                loc: locOf(initExpr),
               });
               allowedMemberObjects.add(elems[0].name);
             }
@@ -1413,12 +1474,16 @@ function parseComponentFunction(
             const typeArg = typeArgs[0];
             const scalarType = resolveAtomicTypeNode(typeArg);
             init.push({ kind: "memo", index: memos.length });
+            const memoLoc =
+              getCallbackInnerLoc(initExpr.arguments[0], lineIndex) ??
+              locOf(initExpr);
             if (scalarType) {
               memos.push({
                 name: decl.id.name,
                 type: scalarType,
                 expr: extractFunctionExpr(initExpr.arguments[0], source),
                 deps: [],
+                loc: memoLoc,
               });
             } else {
               const fields = extractRecordFields(
@@ -1442,6 +1507,7 @@ function parseComponentFunction(
                 fields,
                 expr: extractFunctionExpr(initExpr.arguments[0], source),
                 deps: [],
+                loc: memoLoc,
               });
               allowedMemberObjects.add(decl.id.name);
             }
@@ -1564,6 +1630,7 @@ function parseComponentFunction(
           effects.push({
             body: extractCallbackBody(expr.arguments[0], source, "useEffect()"),
             deps,
+            loc: getCallbackInnerLoc(expr.arguments[0], lineIndex) ?? locOf(expr),
           });
           pipeline.push({ kind: "effect", index: effects.length - 1 });
           continue;
@@ -1604,11 +1671,13 @@ function parseComponentFunction(
     branches: [],
     loops: [],
     templateOrder: [],
+    lineIndex,
   };
   collectJsxNode(lastStmt.argument, source, componentName, renderOut);
 
   const ir: ComponentIR = {
     name: componentName,
+    loc: locOf(fnNode),
     ...(propsParam ? { propsParam } : {}),
     ...(propsDestructured ? { propsDestructured } : {}),
     ...(propTypes && Object.keys(propTypes).length > 0 ? { propTypes } : {}),
@@ -1799,6 +1868,7 @@ export function parseModule(source: string, filename: string): ParsedModule {
 
   return {
     filename,
+    source,
     components,
     ...(contexts.length > 0 ? { contexts } : {}),
     moduleStatements,

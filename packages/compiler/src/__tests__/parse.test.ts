@@ -73,11 +73,11 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
       name: "initial",
       kind: "plain",
     });
-    expect(ir.atomics).toEqual([
+    expect(ir.atomics).toMatchObject([
       { name: "count", setterName: "setCount", type: "i32", initExpr: "props.start" },
       { name: "constant", type: "i32", initExpr: "42" },
     ]);
-    expect(ir.memos).toEqual([{ name: "even", type: "bool", expr: "count % 2 === 0", deps: [] }]);
+    expect(ir.memos).toMatchObject([{ name: "even", type: "bool", expr: "count % 2 === 0", deps: [] }]);
     expect(ir.effects).toHaveLength(1);
     expect(ir.effects[0].deps).toEqual(["props.start"]);
     expect(ir.lists).toHaveLength(1);

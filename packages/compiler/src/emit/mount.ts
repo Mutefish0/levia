@@ -23,7 +23,7 @@ export function emitMountAndExports(ctx: EmitContext): void {
 
   // 8. Mount function for entry component (synchronous initial mount in exact segment order!)
   const fnArgs = rootComp.propsParam ? rootComp.propsParam : "";
-  lines.push(`export function ${rootComp.name}(${fnArgs}) {`);
+  ctx.pushLine(`export function ${rootComp.name}(${fnArgs}) {`, rootComp.loc);
   lines.push(`  const __rootId = ${rootTable.archVar}.alloc();`);
   lines.push(`  const __rootRow = ${rootTable.archVar}.idToRow[__rootId];`);
   lines.push(`  const __rootGen = ${rootTable.archVar}.gen[__rootId];`);
@@ -76,12 +76,12 @@ export function emitMountAndExports(ctx: EmitContext): void {
         if (useTemplateFeature && hostTemplateMemberToRootKey.has(`${t.index}:${h.colName}`)) continue;
         if (!h.guard) {
           lines.push(`    {`);
-          lines.push(...emitHostCreate(ctx, t, h, "mount", "      "));
+          emitHostCreate(ctx, t, h, "mount", "      ", undefined, ctx.pushLine);
           lines.push(`      if (__rootHost === null) __rootHost = ${t.archVar}.cols.${h.colName}[__r];`);
           lines.push(`    }`);
         } else {
           lines.push(`    if (cols.${h.guard.branchId}[__r] === ${h.guard.state}) {`);
-          lines.push(...emitHostCreate(ctx, t, h, "mount", "      "));
+          emitHostCreate(ctx, t, h, "mount", "      ", undefined, ctx.pushLine);
           lines.push(`    } else {`);
           lines.push(`      cols.${h.colName}[__r] = null;`);
           lines.push(`    }`);

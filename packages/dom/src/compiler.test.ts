@@ -57,7 +57,9 @@ describe("@levia/dom/compiler: zero-overhead DOM CompilerBackend", () => {
     expect(code).not.toContain("new Function");
 
     // Direct DOM codegen from @levia/dom/compiler
-    expect(code).toContain('import { delegateEvents as _$delegateEvents, getDomRoot as _$root, swapNodes as _$swapNodes, template as _$template } from "@levia/dom";');
+    expect(code).toMatch(
+      /import\s*\{[\s\S]*delegateEvents as _\$delegateEvents[\s\S]*getDomRoot as _\$root[\s\S]*swapNodes as _\$swapNodes[\s\S]*template as _\$template[\s\S]*\}\s*from\s*["']@levia\/dom["'];/,
+    );
     expect(code).toContain('_$delegateEvents(["click"]);');
     expect(code).toContain('_$template("<tr><td class=\\"col-md-1\\"> </td><td class=\\"col-md-4\\"><a> </a></td></tr>")');
     expect(code).toContain(".firstChild.data =");

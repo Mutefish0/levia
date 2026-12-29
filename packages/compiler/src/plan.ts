@@ -1,4 +1,6 @@
 import type { AtomicType } from "levia-js";
+import { walk } from "estree-walker";
+import { b, parseJsStmts, printExpr, type SourceLoc } from "./ast-builder.js";
 import type {
   ComponentIR,
   HostGuardIR,
@@ -74,6 +76,7 @@ export interface FlattenedHostProp {
   mountCode: string;
   deps: ColumnRef[];
   dynamicMeta?: DynamicHostPropMeta;
+  loc?: SourceLoc;
 }
 
 export interface FlattenedHost {
@@ -106,6 +109,11 @@ export interface FlattenedHookStep {
   mountCode: string;
   deps: ColumnRef[];
   usesId: boolean;
+  /** Structured metadata collected during AST rewrite (eliminates downstream regex scanning) */
+  selfColReads?: ReadonlySet<string>;
+  inlineStagedWords?: ReadonlySet<number>;
+  usesDirty?: boolean;
+  loc?: SourceLoc;
 }
 
 export interface FlattenedResource {
@@ -141,6 +149,7 @@ export interface TableSpec {
       bitIdx: number;
       wordIdx: number;
       bitMask: number;
+      loc?: SourceLoc;
     }
   >;
   records: Map<
@@ -148,6 +157,7 @@ export interface TableSpec {
     {
       recColName: string;
       isMemo?: boolean;
+      loc?: SourceLoc;
       fields: Array<{ fieldName: string; colName: string; type: AtomicType }>;
     }
   >;
@@ -393,6 +403,10 @@ export function hoistLoopAccesses(
   decls: string[];
   body: string[];
 } {
+  const raw = bodyLines.join("\n").trim();
+  if (!raw) return { decls: [], body: bodyLines };
+
+  const stmts = parseJsStmts(raw);
   const decls: string[] = [];
   const map = new Map<string, string>();
   let seq = 0;
@@ -407,9 +421,51 @@ export function hoistLoopAccesses(
     return v;
   }
 
-  const pattern = /\b[A-Za-z_$][\w$]*_Table\.(?:cols\.[A-Za-z_$][\w$]*|idToRow)\b/g;
-  const body = bodyLines.map((line) => line.replace(pattern, (m) => getVar(m)));
-  return { decls, body };
+  for (let i = 0; i < stmts.length; i++) {
+    stmts[i] = walk(stmts[i] as any, {
+      enter(node: any) {
+        if (
+          node.type === "MemberExpression" &&
+          !node.computed &&
+          node.property?.type === "Identifier"
+        ) {
+          // Match <X>_Table.cols.<col>
+          if (
+            node.object?.type === "MemberExpression" &&
+            !node.object.computed &&
+            node.object.object?.type === "Identifier" &&
+            node.object.object.name.endsWith("_Table") &&
+            node.object.property?.type === "Identifier" &&
+            node.object.property.name === "cols"
+          ) {
+            const key = `${node.object.object.name}.cols.${node.property.name}`;
+            this.replace(b.id(getVar(key), node.loc) as any);
+            this.skip();
+            return;
+          }
+          // Match <X>_Table.idToRow
+          if (
+            node.object?.type === "Identifier" &&
+            node.object.name.endsWith("_Table") &&
+            node.property.name === "idToRow"
+          ) {
+            const key = `${node.object.name}.idToRow`;
+            this.replace(b.id(getVar(key), node.loc) as any);
+            this.skip();
+            return;
+          }
+        }
+      },
+    }) as any;
+  }
+
+  if (decls.length === 0) return { decls: [], body: bodyLines };
+  const printed = stmts
+    .map((s) => printExpr(s))
+    .join("\n")
+    .split("\n")
+    .map((l) => `${indent}${l}`);
+  return { decls, body: printed };
 }
 
 export function collectDepMasks(

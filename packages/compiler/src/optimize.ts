@@ -1,4 +1,6 @@
 import type { AtomicType } from "levia-js";
+import { walk } from "estree-walker";
+import { b, parseJsStmts, printExpr } from "./ast-builder.js";
 import {
   collectDepMasks,
   formatColRead,
@@ -211,11 +213,6 @@ export function planSteadyGroups(
   segTracksHostDirty: boolean,
   tableColBits: ReadonlyMap<number, ReadonlyMap<string, ColBitInfo>>,
 ): SteadyGroup[] {
-  const selfColReadRe = new RegExp(
-    `\\b${table.archVar}\\.cols\\.([A-Za-z_$][\\w$]*)\\b`,
-    "g",
-  );
-
   const normalizeDeps = (
     rawDeps: readonly ColumnRef[],
   ): { deps: ColumnRef[]; depsKey: string } => {
@@ -245,17 +242,8 @@ export function planSteadyGroups(
     for (const d of deps) {
       if (d.tableIdx === table.index) readsSelfCols.add(d.colName);
     }
-    for (const m of step.sysCode.matchAll(selfColReadRe)) {
-      readsSelfCols.add(m[1]);
-    }
-    if (step.recordFields) {
-      for (const rf of step.recordFields) {
-        if (rf.sysFieldExpr) {
-          for (const m of rf.sysFieldExpr.matchAll(selfColReadRe)) {
-            readsSelfCols.add(m[1]);
-          }
-        }
-      }
+    if (step.selfColReads) {
+      for (const col of step.selfColReads) readsSelfCols.add(col);
     }
     const writesSelfMemos =
       step.kind === "memo"
@@ -410,8 +398,37 @@ export function applyParentRowCSE(
 ): string[] {
   if (!table.isLoop || table.parentTableIdx === undefined) return bodyLines;
 
-  let out = bodyLines;
-  const insertedDecls: string[] = [];
+  const declStmts = parseJsStmts(decls.join("\n"));
+  const idToRowVarByArch = new Map<string, string>();
+  const selfColVarByName = new Map<string, string>();
+  for (const st of declStmts) {
+    if (st.type !== "VariableDeclaration" || st.declarations.length !== 1) continue;
+    const d = st.declarations[0];
+    if (d.id?.type !== "Identifier" || !d.init) continue;
+    const varName: string = d.id.name;
+    const init = d.init;
+    if (
+      init.type === "MemberExpression" &&
+      !init.computed &&
+      init.object?.type === "Identifier" &&
+      init.property?.type === "Identifier" &&
+      init.property.name === "idToRow"
+    ) {
+      idToRowVarByArch.set(init.object.name, varName);
+    } else if (
+      init.type === "MemberExpression" &&
+      !init.computed &&
+      init.property?.type === "Identifier" &&
+      init.object?.type === "MemberExpression" &&
+      !init.object.computed &&
+      init.object.object?.type === "Identifier" &&
+      init.object.object.name === table.archVar &&
+      init.object.property?.type === "Identifier" &&
+      init.object.property.name === "cols"
+    ) {
+      selfColVarByName.set(init.property.name, varName);
+    }
+  }
 
   const candidates: Array<{ ancIdx: number; fkCol: string; rowVarName: string }> = [
     { ancIdx: table.parentTableIdx, fkCol: "__parentId", rowVarName: "__pRow" },
@@ -424,57 +441,94 @@ export function applyParentRowCSE(
     });
   }
 
+  const stmts = parseJsStmts(bodyLines.join("\n"));
+  if (stmts.length !== 1 || stmts[0].type !== "ForStatement") {
+    return bodyLines;
+  }
+  const forBody = stmts[0].body;
+  if (!forBody || forBody.type !== "BlockStatement") return bodyLines;
+
+  const insertedDeclNodes: any[] = [];
   for (const { ancIdx, fkCol, rowVarName } of candidates) {
     const ancTable = tables[ancIdx];
-    const pIdToRowDecl = decls.find((d) =>
-      d.endsWith(`= ${ancTable.archVar}.idToRow;`),
-    );
-    const fkColDecl = decls.find((d) =>
-      d.endsWith(`= ${table.archVar}.cols.${fkCol};`),
-    );
-    if (!pIdToRowDecl || !fkColDecl) continue;
+    const pIdToRowVar = idToRowVarByArch.get(ancTable.archVar);
+    const fkColVar = selfColVarByName.get(fkCol);
+    if (!pIdToRowVar || !fkColVar) continue;
 
-    const pIdToRowVar = pIdToRowDecl.match(/const (\w+)/)![1];
-    const fkColVar = fkColDecl.match(/const (\w+)/)![1];
-    const parentRowExpr = `${pIdToRowVar}[${fkColVar}[__r]]`;
+    const isParentRowLookup = (node: any): boolean =>
+      node?.type === "MemberExpression" &&
+      node.computed &&
+      node.object?.type === "Identifier" &&
+      node.object.name === pIdToRowVar &&
+      node.property?.type === "MemberExpression" &&
+      node.property.computed &&
+      node.property.object?.type === "Identifier" &&
+      node.property.object.name === fkColVar &&
+      node.property.property?.type === "Identifier" &&
+      node.property.property.name === "__r";
 
     let hits = 0;
-    for (const l of out) {
-      let idx = l.indexOf(parentRowExpr);
-      while (idx !== -1) {
-        hits++;
-        idx = l.indexOf(parentRowExpr, idx + parentRowExpr.length);
-      }
-    }
+    walk(forBody as any, {
+      enter(node: any) {
+        if (isParentRowLookup(node)) {
+          hits++;
+          this.skip();
+        }
+      },
+    });
     if (hits < 2) continue;
 
-    out = out.map((l) => l.replaceAll(parentRowExpr, rowVarName));
-    insertedDecls.push(`${insertIndent}const ${rowVarName} = ${parentRowExpr};`);
-  }
-
-  if (insertedDecls.length === 0) return bodyLines;
-
-  let insertAt = out.findIndex((l) => l.includes("if (__st === 3) continue;"));
-  if (insertAt === -1) {
-    const guardContinueIdx = out.findIndex(
-      (l) => l.includes("!== ") && l.includes("continue;"),
+    walk(forBody as any, {
+      enter(node: any) {
+        if (isParentRowLookup(node)) {
+          this.replace(b.id(rowVarName, node.loc) as any);
+          this.skip();
+        }
+      },
+    });
+    insertedDeclNodes.push(
+      b.varDecl(
+        "const",
+        rowVarName,
+        b.idx(b.id(pIdToRowVar), b.idx(b.id(fkColVar), "__r")),
+      ),
     );
-    if (guardContinueIdx !== -1) {
-      insertAt = guardContinueIdx;
-    } else {
-      const sparseRowIdx = out.findIndex((l) =>
-        l.includes("const __r = __dRows[__di];"),
-      );
-      insertAt =
-        sparseRowIdx !== -1
-          ? sparseRowIdx
-          : out.findIndex((l) => l.includes("for (let __r ="));
+  }
+
+  if (insertedDeclNodes.length === 0) return bodyLines;
+
+  // Insert right after `const __r = __dRows[__di]` / `const __st = ...` / leading `if (...) continue;` guards
+  const bodyArr: any[] = forBody.body;
+  let insertAt = 0;
+  for (let i = 0; i < bodyArr.length; i++) {
+    const s = bodyArr[i];
+    if (
+      s.type === "VariableDeclaration" &&
+      (s.declarations?.[0]?.id?.name === "__r" ||
+        s.declarations?.[0]?.id?.name === "__st")
+    ) {
+      insertAt = i + 1;
+      continue;
     }
+    if (
+      s.type === "IfStatement" &&
+      !s.alternate &&
+      (s.consequent?.type === "ContinueStatement" ||
+        (s.consequent?.type === "BlockStatement" &&
+          s.consequent.body?.length === 1 &&
+          s.consequent.body[0]?.type === "ContinueStatement"))
+    ) {
+      insertAt = i + 1;
+      continue;
+    }
+    break;
   }
-  if (insertAt !== -1) {
-    out.splice(insertAt + 1, 0, ...insertedDecls);
-  }
-  return out;
+  bodyArr.splice(insertAt, 0, ...insertedDeclNodes);
+
+  const baseIndent = insertIndent.length >= 2 ? insertIndent.slice(0, -2) : "";
+  return printExpr(stmts[0])
+    .split("\n")
+    .map((l) => `${baseIndent}${l}`);
 }
 
 /**
@@ -501,94 +555,190 @@ export function applySingletonRootFastPath(
   const rootFkCol = isDirectRoot ? "__parentId" : "__ancId_0";
   const rootRowVar = isDirectRoot ? "__pRow" : "__aRow_0";
 
-  const rootIdToRowDecl = decls.find((d) =>
-    d.endsWith(`= ${rootTable.archVar}.idToRow;`),
-  );
-  const rootFkColDecl = decls.find((d) =>
-    d.endsWith(`= ${table.archVar}.cols.${rootFkCol};`),
-  );
-  if (!rootIdToRowDecl || !rootFkColDecl) return bodyLines;
+  // Parse hoisted decls to extract variable bindings cleanly via AST (zero regex)
+  const declStmts = parseJsStmts(decls.join("\n"));
+  let rootIdToRowVar: string | null = null;
+  let rootFkColVar: string | null = null;
+  const rootColVars: string[] = [];
 
-  const rootIdToRowVar = rootIdToRowDecl.match(/const (\w+)/)![1];
-  const rootFkColVar = rootFkColDecl.match(/const (\w+)/)![1];
-  const inlineLookup = `${rootIdToRowVar}[${rootFkColVar}[__r]]`;
-  const extractedDeclPrefix = `const ${rootRowVar} = ${inlineLookup};`;
+  for (const st of declStmts) {
+    if (st.type !== "VariableDeclaration" || st.declarations.length !== 1) continue;
+    const d = st.declarations[0];
+    if (d.id?.type !== "Identifier" || !d.init) continue;
+    const varName: string = d.id.name;
+    const init = d.init;
+    if (
+      init.type === "MemberExpression" &&
+      !init.computed &&
+      init.object?.type === "Identifier" &&
+      init.object.name === rootTable.archVar &&
+      init.property?.type === "Identifier" &&
+      init.property.name === "idToRow"
+    ) {
+      rootIdToRowVar = varName;
+    } else if (
+      init.type === "MemberExpression" &&
+      !init.computed &&
+      init.property?.type === "Identifier" &&
+      init.object?.type === "MemberExpression" &&
+      !init.object.computed &&
+      init.object.property?.type === "Identifier" &&
+      init.object.property.name === "cols" &&
+      init.object.object?.type === "Identifier"
+    ) {
+      if (
+        init.object.object.name === table.archVar &&
+        init.property.name === rootFkCol
+      ) {
+        rootFkColVar = varName;
+      } else if (init.object.object.name === rootTable.archVar) {
+        rootColVars.push(varName);
+      }
+    }
+  }
+  if (!rootIdToRowVar || !rootFkColVar) return bodyLines;
 
-  const usesRoot = bodyLines.some(
-    (l) => l.includes(inlineLookup) || l.includes(extractedDeclPrefix),
-  );
+  // Parse bodyLines into AST and transform root lookups -> 0
+  const fastStmts = parseJsStmts(bodyLines.join("\n"));
+  let usesRoot = false;
+
+  const isInlineRootLookup = (node: any): boolean =>
+    node?.type === "MemberExpression" &&
+    node.computed &&
+    node.object?.type === "Identifier" &&
+    node.object.name === rootIdToRowVar &&
+    node.property?.type === "MemberExpression" &&
+    node.property.computed &&
+    node.property.object?.type === "Identifier" &&
+    node.property.object.name === rootFkColVar &&
+    node.property.property?.type === "Identifier" &&
+    node.property.property.name === "__r";
+
+  for (let i = 0; i < fastStmts.length; i++) {
+    fastStmts[i] = walk(fastStmts[i] as any, {
+      enter(node: any, parent: any) {
+        // Remove `const <rootRowVar> = rootIdToRowVar[rootFkColVar[__r]];`
+        if (
+          node.type === "VariableDeclaration" &&
+          node.declarations?.length === 1 &&
+          node.declarations[0].id?.type === "Identifier" &&
+          node.declarations[0].id.name === rootRowVar &&
+          isInlineRootLookup(node.declarations[0].init)
+        ) {
+          usesRoot = true;
+          this.remove();
+          return;
+        }
+        if (isInlineRootLookup(node)) {
+          usesRoot = true;
+          this.replace(b.lit(0, node.loc) as any);
+          this.skip();
+          return;
+        }
+        if (
+          node.type === "Identifier" &&
+          node.name === rootRowVar &&
+          !(parent?.type === "MemberExpression" && !parent.computed && parent.property === node)
+        ) {
+          usesRoot = true;
+          this.replace(b.lit(0, node.loc) as any);
+          this.skip();
+        }
+      },
+    }) as any;
+  }
   if (!usesRoot) return bodyLines;
 
-  // Build fast-path body with root row = 0
-  const rootRowWordRe = new RegExp(`\\b${rootRowVar}\\b`, "g");
-  let fastBody: string[] = [];
-  for (const line of bodyLines) {
-    if (line.trim() === extractedDeclPrefix) continue;
-    fastBody.push(
-      line.replaceAll(inlineLookup, "0").replace(rootRowWordRe, "0"),
-    );
-  }
+  // Hoist read-only root column loads `colVar[0]` outside the loop via AST
+  const isColZeroAccess = (node: any, colVar: string): boolean =>
+    node?.type === "MemberExpression" &&
+    node.computed &&
+    node.object?.type === "Identifier" &&
+    node.object.name === colVar &&
+    node.property?.type === "Literal" &&
+    node.property.value === 0;
 
-  // Hoist read-only root column loads `__lK[0]` outside the loop
-  const rootColRe = new RegExp(
-    `^\\s*const (\\w+) = ${rootTable.archVar}\\.cols\\.([\\w$]+);$`,
-  );
   const fastPreLoop: string[] = [];
   let r0Seq = 0;
-  for (const d of decls) {
-    const m = d.match(rootColRe);
-    if (!m) continue;
-    const colVar = m[1];
-    const access = `${colVar}[0]`;
-    if (!fastBody.some((l) => l.includes(access))) continue;
-    // Skip hoisting if this root column is mutated inside the loop
-    const writeRe = new RegExp(
-      `\\b${colVar}\\[0\\]\\s*(?:=(?!=)|\\+=|-=|\\*=|\\|=|&=|\\+\\+|--)|(?:\\+\\+|--)\\s*${colVar}\\[0\\]`,
-    );
-    if (fastBody.some((l) => writeRe.test(l))) continue;
+  for (const colVar of rootColVars) {
+    let readCount = 0;
+    let mutated = false;
+    for (const st of fastStmts) {
+      walk(st as any, {
+        enter(node: any, parent: any) {
+          if (isColZeroAccess(node, colVar)) {
+            readCount++;
+            if (
+              (parent?.type === "AssignmentExpression" && parent.left === node) ||
+              (parent?.type === "UpdateExpression" && parent.argument === node)
+            ) {
+              mutated = true;
+            }
+          }
+        },
+      });
+    }
+    if (readCount === 0 || mutated) continue;
     const scalarVar = `__r0_${r0Seq++}`;
-    fastPreLoop.push(`${indent}  const ${scalarVar} = ${access};`);
-    fastBody = fastBody.map((l) => l.replaceAll(access, scalarVar));
+    fastPreLoop.push(`${indent}  const ${scalarVar} = ${colVar}[0];`);
+    for (let i = 0; i < fastStmts.length; i++) {
+      fastStmts[i] = walk(fastStmts[i] as any, {
+        enter(node: any) {
+          if (isColZeroAccess(node, colVar)) {
+            this.replace(b.id(scalarVar, node.loc) as any);
+            this.skip();
+          }
+        },
+      }) as any;
+    }
   }
 
-  // Hoist a single top-level loop-invariant `if (<cond>) { ... }` guard outside the `for` loop
+  // Hoist a single top-level loop-invariant `if (<cond>) { ... }` guard outside the `for` loop via AST
   if (
-    fastBody.length >= 4 &&
-    fastBody[0].trimStart().startsWith("for (let ") &&
-    fastBody[fastBody.length - 1].trim() === "}" &&
-    fastBody[1].trimStart().startsWith("if (") &&
-    fastBody[1].trimEnd().endsWith(") {") &&
-    fastBody[fastBody.length - 2].trim() === "}"
+    fastStmts.length === 1 &&
+    fastStmts[0].type === "ForStatement" &&
+    fastStmts[0].body?.type === "BlockStatement" &&
+    fastStmts[0].body.body?.length === 1 &&
+    fastStmts[0].body.body[0].type === "IfStatement" &&
+    !fastStmts[0].body.body[0].alternate
   ) {
-    // Verify fastBody[1] closes at fastBody[fastBody.length - 2] (not earlier)
-    let depth = 0;
-    let closesEarly = false;
-    for (let i = 1; i < fastBody.length - 1; i++) {
-      for (const ch of fastBody[i]) {
-        if (ch === "{") depth++;
-        else if (ch === "}") depth--;
-      }
-      if (depth === 0 && i < fastBody.length - 2) {
-        closesEarly = true;
-        break;
-      }
-    }
-    const ifHeader = fastBody[1].trim();
-    const condExpr = ifHeader.slice(4, -3);
-    const isLoopInvariant =
-      !closesEarly &&
-      !/\b__r\b|\b__di\b|\b__pRow\b|\b__aRow_\d+\b|\b__l\d+\b/.test(condExpr);
-    if (isLoopInvariant) {
-      const inner = fastBody.slice(2, -2).map((l) => (l.startsWith("  ") ? l.slice(2) : l));
-      fastBody = [
-        `${indent}${ifHeader}`,
-        `  ${fastBody[0]}`,
-        ...inner.map((l) => `  ${l}`),
-        `  ${fastBody[fastBody.length - 1]}`,
-        `${indent}}`,
-      ];
+    const forNode = fastStmts[0];
+    const ifNode = forNode.body.body[0];
+    let hasLoopDep = false;
+    walk(ifNode.test as any, {
+      enter(node: any, parent: any) {
+        if (
+          node.type === "Identifier" &&
+          !(parent?.type === "MemberExpression" && !parent.computed && parent.property === node)
+        ) {
+          const n: string = node.name;
+          if (
+            n === "__r" ||
+            n === "__di" ||
+            n === "__pRow" ||
+            n.startsWith("__aRow_") ||
+            /^__l\d+$/.test(n)
+          ) {
+            hasLoopDep = true;
+          }
+        }
+      },
+    });
+    if (!hasLoopDep) {
+      const innerStmts =
+        ifNode.consequent?.type === "BlockStatement"
+          ? ifNode.consequent.body
+          : [ifNode.consequent];
+      forNode.body = b.block(innerStmts);
+      fastStmts[0] = b.ifStmt(ifNode.test, [forNode]);
     }
   }
+
+  const fastBody = fastStmts
+    .map((s) => printExpr(s))
+    .join("\n")
+    .split("\n")
+    .map((l) => `${indent}  ${l}`);
 
   const out: string[] = [];
   out.push(`${indent}if (${rootTable.archVar}.count === 1) {`);

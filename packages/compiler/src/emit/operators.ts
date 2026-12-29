@@ -77,8 +77,8 @@ export function emitOperators(ctx: EmitContext): void {
     // Collect inline staging mask words written in this segment & subscribed view mask words
     const inlineStagedWords = new Set<number>();
     for (const step of seg.hookSteps) {
-      for (const m of step.sysCode.matchAll(/\b__sm(\d+)\b/g)) {
-        inlineStagedWords.add(Number(m[1]));
+      if (step.inlineStagedWords) {
+        for (const w of step.inlineStagedWords) inlineStagedWords.add(w);
       }
     }
     const getMemoCols = (step: FlattenedHookStep): string[] =>
@@ -206,9 +206,11 @@ export function emitOperators(ctx: EmitContext): void {
           }
           for (const st of g.steps) {
             if (st.kind === "effect" && st.hookStep) {
-              if (st.hookStep.sysCode.includes("__dirty")) steadyUsesDirty = true;
-              for (const m of st.hookStep.sysCode.matchAll(/\b__sm(\d+)\b/g)) {
-                steadyInlineStagedWords.add(Number(m[1]));
+              if (st.hookStep.usesDirty) steadyUsesDirty = true;
+              if (st.hookStep.inlineStagedWords) {
+                for (const w of st.hookStep.inlineStagedWords) {
+                  steadyInlineStagedWords.add(w);
+                }
               }
             } else if (st.kind === "memo" && st.hookStep) {
               for (const colName of getMemoCols(st.hookStep)) {
@@ -252,7 +254,11 @@ export function emitOperators(ctx: EmitContext): void {
               );
             } else {
               nonSinkSteps.push(st);
-              if (st.kind === "effect" && st.hookStep && /\b__sm\d+\b/.test(st.hookStep.sysCode)) {
+              if (
+                st.kind === "effect" &&
+                st.hookStep?.inlineStagedWords &&
+                st.hookStep.inlineStagedWords.size > 0
+              ) {
                 gHasSelfInlineWrite = true;
               } else if (st.kind === "memo" && st.hookStep) {
                 for (const colName of getMemoCols(st.hookStep)) {
@@ -411,7 +417,12 @@ export function emitOperators(ctx: EmitContext): void {
               indent,
             );
             lines.push(...hoistedGroup.decls);
-            lines.push(...finalGroupBody);
+            const groupLoc = nonSinkSteps.find((s) => s.hookStep?.loc)?.hookStep?.loc;
+            if (groupLoc) {
+              ctx.pushLines(finalGroupBody, groupLoc);
+            } else {
+              lines.push(...finalGroupBody);
+            }
 
             if (loopMode === "full") {
               if (opHasRowSel && gSubMemoBits.length > 0) {

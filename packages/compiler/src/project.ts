@@ -82,6 +82,7 @@ export function compileProjectFromLoader(
   }
 
   const inlineNonComponentFiles = loader.inlineNonComponentFiles ?? true;
+  let entrySource: string | undefined;
 
   function visitFile(filePath: string): void {
     if (visited.has(filePath)) return;
@@ -89,6 +90,9 @@ export function compileProjectFromLoader(
     dependencies.push(filePath);
 
     const parsed = loadParsed(filePath);
+    if (filePath === entryFile) {
+      entrySource = parsed.source;
+    }
     const keptRelativeImports: string[] = [];
 
     for (const rel of parsed.relativeImportStatements) {
@@ -161,6 +165,8 @@ export function compileProjectFromLoader(
     extraRuntimeImports,
     prelude,
     contexts: allContexts,
+    sourceMapSource: entryFile,
+    sourceMapContent: entrySource,
   });
 
   return {
@@ -222,5 +228,7 @@ export function compile(
     extraRuntimeImports: parsed.extraRuntimeImports,
     prelude,
     contexts: parsed.contexts,
+    sourceMapSource: filename,
+    sourceMapContent: source,
   });
 }

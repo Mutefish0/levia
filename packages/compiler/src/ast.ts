@@ -1,6 +1,7 @@
 import { walk } from "estree-walker";
 import { parseSync } from "oxc-parser";
 import ts from "typescript";
+import { b, printExpr } from "./ast-builder.js";
 
 export function parseTsxModule(
   source: string,
@@ -66,10 +67,16 @@ export function parseSnippetWithOxc(
         sourceType: "script",
       });
       if (res.errors.length > 0) return null;
+      const stmt = res.program.body[0] as any;
+      let expr = stmt?.expression;
+      while (expr?.type === "ParenthesizedExpression") {
+        expr = expr.expression;
+      }
+      if (!expr) return null;
       return {
-        ast: res.program,
+        ast: expr,
         text,
-        unwrap: (code) => code.slice(1, -1),
+        unwrap: (code) => code.trim(),
       };
     }
 
@@ -85,7 +92,10 @@ export function parseSnippetWithOxc(
     return {
       ast: block,
       text,
-      unwrap: (code) => code.slice(1, -1).trim(),
+      unwrap: (code) => {
+        const t = code.trim();
+        return t.startsWith("{") && t.endsWith("}") ? t.slice(1, -1).trim() : t;
+      },
     };
   }
 
@@ -191,30 +201,51 @@ export function hasTopLevelReturn(bodyAst: any): boolean {
 
 /**
  * Rewrite top-level `return` statements in an effect/dispose body into a zero-closure
- * labeled block (`__eff: { ... break __eff; }`), leaving `return` inside nested functions,
- * strings, and comments untouched.
+ * labeled block (`__eff: { ... break __eff; }`) via pure AST transformation,
+ * leaving `return` inside nested functions, strings, and comments untouched.
  */
 export function rewriteTopLevelReturnsToBreak(code: string): string {
-  const { ast, text, unwrap } = parseSnippetWithOxc(code, "body");
-  const returnNodes: Array<{
-    start: number;
-    end: number;
-    argStart?: number;
-    argEnd?: number;
-  }> = [];
+  const { ast } = parseSnippetWithOxc(code, "body");
+  let foundReturn = false;
+  const usedLabels = new Set<string>();
+
+  walk(ast, {
+    enter(node: any) {
+      if (node.type === "LabeledStatement" && node.label?.type === "Identifier") {
+        usedLabels.add(node.label.name);
+      }
+      if (node.type === "ReturnStatement") {
+        foundReturn = true;
+        this.skip();
+        return;
+      }
+      if (
+        node.type === "FunctionDeclaration" ||
+        node.type === "FunctionExpression" ||
+        node.type === "ArrowFunctionExpression"
+      ) {
+        this.skip();
+      }
+    },
+  });
+
+  if (!foundReturn) return code;
+
+  let label = "__eff";
+  let idx = 1;
+  while (usedLabels.has(label)) {
+    label = `__eff${idx++}`;
+  }
 
   walk(ast, {
     enter(node: any) {
       if (node.type === "ReturnStatement") {
         if (node.argument) {
-          returnNodes.push({
-            start: node.start,
-            end: node.end,
-            argStart: node.argument.start,
-            argEnd: node.argument.end,
-          });
+          this.replace(
+            b.block([b.exprStmt(node.argument, node.loc), b.brk(label)]) as any,
+          );
         } else {
-          returnNodes.push({ start: node.start, end: node.end });
+          this.replace(b.brk(label) as any);
         }
         this.skip();
         return;
@@ -229,28 +260,12 @@ export function rewriteTopLevelReturnsToBreak(code: string): string {
     },
   });
 
-  if (returnNodes.length === 0) return code;
-
-  let label = "__eff";
-  let idx = 1;
-  while (code.includes(`${label}:`)) {
-    label = `__eff${idx++}`;
-  }
-
-  returnNodes.sort((a, b) => b.start - a.start);
-  const base = ast.start;
-  let patched = text.slice(ast.start, ast.end);
-  for (const r of returnNodes) {
-    const relStart = r.start - base;
-    const relEnd = r.end - base;
-    const replacement =
-      r.argStart !== undefined && r.argEnd !== undefined
-        ? `{ (${text.slice(r.argStart, r.argEnd)}); break ${label}; }`
-        : `break ${label};`;
-    patched = patched.slice(0, relStart) + replacement + patched.slice(relEnd);
-  }
-
-  return `${label}: { ${unwrap(patched)} }`;
+  const labeled = {
+    type: "LabeledStatement",
+    label: b.id(label),
+    body: ast,
+  };
+  return printExpr(labeled);
 }
 
 /**

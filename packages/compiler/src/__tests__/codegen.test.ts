@@ -161,7 +161,7 @@ describe("@levia/compiler: pipeline & loader contracts", () => {
     const templated = compile(src, "Card.tsx", {
       backend: createGenericBackend({ templates: true }),
     });
-    expect(templated.code).toContain("createTemplate({\"tag\":\"div\"");
+    expect(templated.code).toMatch(/createTemplate\(\{\s*"tag":\s*"div"/);
     expect(templated.code).not.toContain("<div"); // zero HTML strings in compiler output!
     expect(templated.code).not.toContain("firstChild"); // zero DOM traversal in compiler output!
     expect(templated.code).not.toContain("appendChild"); // zero DOM mutation in compiler output!

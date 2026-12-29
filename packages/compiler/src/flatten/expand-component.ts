@@ -84,6 +84,7 @@ export function expandComponent(
       bitIdx,
       wordIdx,
       bitMask,
+      ...(a.loc ? { loc: a.loc } : {}),
     });
     localReactive.set(a.name, {
       tableIdx: table.index,
@@ -126,7 +127,11 @@ export function expandComponent(
       });
       tableFields.push({ fieldName: f.name, colName, type: f.type });
     }
-    table.records.set(recColName, { recColName, fields: tableFields });
+    table.records.set(recColName, {
+      recColName,
+      ...(rec.loc ? { loc: rec.loc } : {}),
+      fields: tableFields,
+    });
     localRecords.set(rec.name, {
       tableIdx: table.index,
       recColName,
@@ -164,6 +169,7 @@ export function expandComponent(
       table.records.set(recColName, {
         recColName,
         isMemo: true,
+        ...(m.loc ? { loc: m.loc } : {}),
         fields: tableFields,
       });
       localRecords.set(m.name, {
@@ -456,6 +462,7 @@ export function expandComponent(
         const recColName = `${prefix}${m.name}`;
         const recMeta = table.records.get(recColName)!;
         const depsMap = new Map<string, ColumnRef>();
+        const recSelfColReads = new Set<string>();
         let usesId = false;
         let sysCode = "";
         let mountCode = "";
@@ -516,6 +523,7 @@ export function expandComponent(
               for (const d of fSys.deps) {
                 depsMap.set(`${d.tableIdx}:${d.colName}`, d);
               }
+              for (const c of fSys.selfColReads) recSelfColReads.add(c);
               if (fSys.usesId) usesId = true;
               recordFieldsOut.push({
                 fieldName: f.fieldName,
@@ -555,6 +563,7 @@ export function expandComponent(
           for (const d of sysRes.deps) {
             depsMap.set(`${d.tableIdx}:${d.colName}`, d);
           }
+          for (const c of sysRes.selfColReads) recSelfColReads.add(c);
           for (const f of recMeta.fields) {
             recordFieldsOut.push({
               fieldName: f.fieldName,
@@ -627,6 +636,8 @@ export function expandComponent(
           mountCode,
           deps: [...depsMap.values()],
           usesId,
+          selfColReads: recSelfColReads,
+          ...(m.loc ? { loc: m.loc } : {}),
         };
         memoAnalyzed.set(step.index, hookStep);
         initialSeg.hookSteps.push(hookStep);
@@ -696,6 +707,8 @@ export function expandComponent(
         mountCode: mountRes.code,
         deps: [...depsMap.values()],
         usesId: sysRes.usesId,
+        selfColReads: sysRes.selfColReads,
+        ...(m.loc ? { loc: m.loc } : {}),
       };
       memoAnalyzed.set(step.index, hookStep);
       initialSeg.hookSteps.push(hookStep);
@@ -854,6 +867,10 @@ export function expandComponent(
         mountCode: mountRes.code,
         deps,
         usesId: sysRes.usesId,
+        selfColReads: sysRes.selfColReads,
+        inlineStagedWords: sysRes.inlineStagedWords,
+        usesDirty: sysRes.usesDirty,
+        ...(eff.loc ? { loc: eff.loc } : {}),
       };
       effectAnalyzed.set(step.index, hookStep);
       initialSeg.hookSteps.push(hookStep);
@@ -1051,6 +1068,7 @@ export function expandComponent(
           sysCode: sysRes.code,
           mountCode: mountRes.code,
           deps: isEvent ? [] : sysRes.deps,
+          ...(p.loc ? { loc: p.loc } : {}),
         });
       }
       const resolvedParentHostCol = h.parentHostId

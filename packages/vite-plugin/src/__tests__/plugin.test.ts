@@ -66,7 +66,9 @@ describe("@levia/vite-plugin", () => {
     const output = (res as { code: string; map: null }).code;
     expect(output).toContain("levia-js");
     expect(output).toContain("export function App(");
-    expect((res as { map: null }).map).toBeNull();
+    expect((res as { map: { version: number; sources: string[] } }).map).toMatchObject({
+      version: 3,
+    });
   });
 
   it("passes through non-Levia TSX, virtual modules, and node_modules", () => {

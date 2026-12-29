@@ -134,6 +134,7 @@ export function expandLoopBody(
           sysCode: sysRes.code,
           mountCode: sysRes.code,
           deps: isEvent ? [] : sysRes.deps,
+          ...(p.loc ? { loc: p.loc } : {}),
         });
       }
       const fh: FlattenedHost = {

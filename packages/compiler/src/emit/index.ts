@@ -80,6 +80,8 @@ export function emitProgram(
     backendCtx,
     emitter,
     lines: emitter.buffer,
+    pushLine: (text, loc) => emitter.line(text, loc),
+    pushLines: (items, loc) => emitter.lines(items, loc),
     useTemplateFeature,
     templatePlan,
     tableHasRowSel,
@@ -113,5 +115,9 @@ export function emitProgram(
   // 6. Mount, Unmount & Dispose
   emitMountAndExports(ctx);
 
-  return { code: emitter.toCode() };
+  const { code, map } = emitter.toResult({
+    sourceMapSource: options?.sourceMapSource,
+    sourceMapContent: options?.sourceMapContent,
+  });
+  return { code, map };
 }

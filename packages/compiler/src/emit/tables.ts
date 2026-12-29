@@ -1,4 +1,9 @@
 import {
+  b,
+  parseJsExpr,
+  type AstNode,
+} from "../ast-builder.js";
+import {
   branchGenCol,
   coerceExpr,
   ensureAncestorIdCol,
@@ -17,7 +22,7 @@ export function emitTablesAndWriters(ctx: EmitContext): void {
     segHasGuardedResources,
     tableMaskWordCounts,
   } = ctx.optimized;
-  const { lines, tableHasRowSel } = ctx;
+  const { emitter, tableHasRowSel } = ctx;
   const { hostHasTableCol } = ctx.templatePlan;
 
   // Pre-scan loop hosts that climb >= 2 levels for parentHostCol / anchorHostCol
@@ -51,160 +56,218 @@ export function emitTablesAndWriters(ctx: EmitContext): void {
     }
   }
 
-  // 1. Emit Columnar Tables, L1 Column Bitmasks & External Staging Writers
+  // 1. Emit Columnar Tables, L1 Column Bitmasks & External Staging Writers via ESTree AST
   for (const t of tables) {
-    const schemaEntries: string[] = [`__state: "u8"`];
+    const schemaEntries: Array<[string, AstNode]> = [["__state", b.lit("u8")]];
     if (t.isLoop) {
-      schemaEntries.push(`__parentId: "u32"`);
-      for (const ancIdx of [...t.ancestorIdCols].sort((a, b) => a - b)) {
-        schemaEntries.push(`__ancId_${ancIdx}: "u32"`);
+      schemaEntries.push(["__parentId", b.lit("u32")]);
+      for (const ancIdx of [...t.ancestorIdCols].sort((a, c) => a - c)) {
+        schemaEntries.push([`__ancId_${ancIdx}`, b.lit("u32")]);
       }
-      schemaEntries.push(`__listItemId: "u32"`);
+      schemaEntries.push(["__listItemId", b.lit("u32")]);
       if (t.hasListIndex) {
-        schemaEntries.push(`__listIndex: "u32"`);
+        schemaEntries.push(["__listIndex", b.lit("u32")]);
       }
       for (const f of t.itemFields ?? []) {
-        schemaEntries.push(`__item_${f.name}: "${f.type}"`);
+        schemaEntries.push([`__item_${f.name}`, b.lit(f.type)]);
       }
     }
     for (const { colName, type } of t.atomics.values()) {
-      schemaEntries.push(`${colName}: "${type}"`);
-      schemaEntries.push(`${colName}__next: "${type}"`);
+      schemaEntries.push([colName, b.lit(type)]);
+      schemaEntries.push([`${colName}__next`, b.lit(type)]);
       if (t.subscribed.has(colName)) {
-        schemaEntries.push(`${colName}__prev: "${type}"`);
+        schemaEntries.push([`${colName}__prev`, b.lit(type)]);
       }
     }
     for (const { colName, type } of t.memos.values()) {
-      schemaEntries.push(`${colName}: "${type}"`);
+      schemaEntries.push([colName, b.lit(type)]);
       if (t.subscribed.has(colName)) {
-        schemaEntries.push(`${colName}__prev: "${type}"`);
+        schemaEntries.push([`${colName}__prev`, b.lit(type)]);
       }
     }
     for (const { colName } of t.lists.values()) {
-      schemaEntries.push(`${colName}: "ref"`);
+      schemaEntries.push([colName, b.lit("ref")]);
     }
     for (const br of t.branches) {
-      schemaEntries.push(`${br.id}: "u8"`);
-      schemaEntries.push(`${br.id}__prev: "u8"`);
-      schemaEntries.push(`${branchGenCol(br.id, 1)}: "u32"`);
+      schemaEntries.push([br.id, b.lit("u8")]);
+      schemaEntries.push([`${br.id}__prev`, b.lit("u8")]);
+      schemaEntries.push([branchGenCol(br.id, 1), b.lit("u32")]);
       if (br.hasAlternate) {
-        schemaEntries.push(`${branchGenCol(br.id, 2)}: "u32"`);
+        schemaEntries.push([branchGenCol(br.id, 2), b.lit("u32")]);
       }
     }
     for (const h of t.hosts) {
       if (hostHasTableCol(t.index, h.colName)) {
-        schemaEntries.push(`${h.colName}: "ref"`);
+        schemaEntries.push([h.colName, b.lit("ref")]);
       }
       for (const p of h.props) {
         if (p.dynamicMeta) {
-          schemaEntries.push(
-            `${p.dynamicMeta.committedColName}: "${p.dynamicMeta.committedColType}"`,
-          );
+          schemaEntries.push([
+            p.dynamicMeta.committedColName,
+            b.lit(p.dynamicMeta.committedColType),
+          ]);
         }
       }
     }
     const dirtyWordCount = tableDirtyWords.get(t.index) ?? 0;
     for (let w = 0; w < dirtyWordCount; w++) {
-      const totalInTable = t.hosts.reduce(
-        (acc, h) => acc + h.props.filter((p) => Boolean(p.dynamicMeta)).length,
-        0,
-      );
-      const colT = dirtyWordCount === 1 && totalInTable <= 8 ? "u8" : "u32";
-      schemaEntries.push(`__hostDirty${w}: "${colT}"`);
+      const bitCount =
+        w < dirtyWordCount - 1
+          ? 30
+          : t.hosts.reduce(
+              (acc, h) => acc + h.props.filter((p) => Boolean(p.dynamicMeta)).length,
+              0,
+            ) -
+            w * 30;
+      const dirtyColType = bitCount <= 8 ? "u8" : "u32";
+      schemaEntries.push([`__hostDirty${w}`, b.lit(dirtyColType)]);
     }
     for (const r of t.resources) {
-      schemaEntries.push(`${r.colName}: "ref"`);
+      schemaEntries.push([r.colName, b.lit("ref")]);
     }
-    if (t.resources.length > 0) {
-      const resWords = Math.ceil(t.resources.length / 30);
-      for (let w = 0; w < resWords; w++) {
-        const colT = resWords === 1 && t.resources.length <= 8 ? "u8" : "u32";
-        schemaEntries.push(`__resAlive${w}: "${colT}"`);
-      }
+    const resWordCount = Math.ceil(t.resources.length / 30);
+    for (let w = 0; w < resWordCount; w++) {
+      schemaEntries.push([`__resAlive${w}`, b.lit("u32")]);
     }
-    for (const sc of t.staticCols) {
-      schemaEntries.push(`${sc}: "ref"`);
+    for (const sCol of t.staticCols) {
+      schemaEntries.push([sCol, b.lit("ref")]);
     }
 
-    lines.push(`export const ${t.archVar} = createTable({`);
-    for (const e of schemaEntries) lines.push(`  ${e},`);
-    lines.push(`});`);
-    lines.push(`let ${t.name}_hasLifecycle = false;`);
+    emitter.stmt(
+      b.exportDecl(
+        b.varDecl("const", t.archVar, b.call("createTable", [b.obj(schemaEntries)])),
+      ),
+    );
+    emitter.stmt(b.varDecl("let", `${t.name}_hasLifecycle`, b.lit(false)));
+
     const wordCounts = tableMaskWordCounts.get(t.index)!;
     for (let w = 0; w < wordCounts.baseWords; w++) {
-      lines.push(`let ${t.name}_stagedColMask${w} = 0;`);
+      emitter.stmt(b.varDecl("let", `${t.name}_stagedColMask${w}`, b.lit(0)));
     }
     for (let w = 0; w < wordCounts.totalWords; w++) {
-      lines.push(`let ${t.name}_deltaColMask${w} = 0;`);
-      lines.push(`let ${t.name}_prevDeltaColMask${w} = 0;`);
+      emitter.stmt(b.varDecl("let", `${t.name}_deltaColMask${w}`, b.lit(0)));
+      emitter.stmt(b.varDecl("let", `${t.name}_prevDeltaColMask${w}`, b.lit(0)));
     }
     if (tableHasRowSel(t)) {
-      lines.push(`let ${t.name}_stagedSel = createRowSelection();`);
-      lines.push(`let ${t.name}_deltaSel = createRowSelection();`);
+      emitter.stmt(b.varDecl("let", `${t.name}_stagedSel`, b.call("createRowSelection")));
+      emitter.stmt(b.varDecl("let", `${t.name}_deltaSel`, b.call("createRowSelection")));
     }
     if (tableHasGuardedHosts.get(t.index)) {
-      lines.push(`const ${t.name}_pendingRemoveHosts = [];`);
+      emitter.stmt(b.varDecl("const", `${t.name}_pendingRemoveHosts`, b.arr([])));
     }
     for (const segIdx of t.segmentIndices) {
       if (segHasDynamicHostProps.get(segIdx)) {
-        lines.push(`let ${segments[segIdx].name}_hasHostDirty = false;`);
+        emitter.stmt(b.varDecl("let", `${segments[segIdx].name}_hasHostDirty`, b.lit(false)));
         if (t.isLoop) {
-          lines.push(`const ${segments[segIdx].name}_sinkSel = createRowSelection();`);
+          emitter.stmt(
+            b.varDecl("const", `${segments[segIdx].name}_sinkSel`, b.call("createRowSelection")),
+          );
         }
       }
       if (segHasGuardedResources.get(segIdx)) {
-        lines.push(`const ${segments[segIdx].name}_pendingResources = [];`);
+        emitter.stmt(
+          b.varDecl("const", `${segments[segIdx].name}_pendingResources`, b.arr([])),
+        );
       }
     }
     if (t.isLoop) {
-      lines.push(`const ${t.name}_itemToEntity = new Map();`);
+      emitter.stmt(b.varDecl("const", `${t.name}_itemToEntity`, b.newExpr("Map")));
       if (t.hosts.some((h) => !h.parentHostCol)) {
-        lines.push(`const ${t.name}_pendingSwaps = [];`);
+        emitter.stmt(b.varDecl("const", `${t.name}_pendingSwaps`, b.arr([])));
       }
     }
-    lines.push("");
 
     const useRowSelOnWrite = tableHasRowSel(t);
-    for (const { colName, type, wordIdx, bitMask } of t.atomics.values()) {
-      lines.push(`export function ${t.name}_set_${colName}(id, myGen, rawVal) {`);
-      lines.push(`  if (${t.archVar}.alive[id] === 0 || ${t.archVar}.gen[id] !== myGen) return;`);
-      lines.push(`  const row = ${t.archVar}.idToRow[id];`);
-      lines.push(`  ${t.archVar}.cols.${colName}__next[row] = ${coerceExpr(type, "rawVal")};`);
-      lines.push(`  ${t.name}_stagedColMask${wordIdx} |= ${bitMask};`);
+    const aliveGuard = () =>
+      b.ifStmt(
+        b.logical(
+          "||",
+          b.binary("===", b.idx(b.memberChain(t.archVar, "alive"), "id"), b.lit(0)),
+          b.binary("!==", b.idx(b.memberChain(t.archVar, "gen"), "id"), b.id("myGen")),
+        ),
+        b.ret(),
+      );
+    const rowDecl = () =>
+      b.varDecl("const", "row", b.idx(b.memberChain(t.archVar, "idToRow"), "id"));
+
+    for (const { colName, type, wordIdx, bitMask, loc } of t.atomics.values()) {
+      const setBody: AstNode[] = [
+        aliveGuard(),
+        rowDecl(),
+        b.exprStmt(
+          b.assign(
+            b.idx(b.memberChain(t.archVar, "cols", `${colName}__next`), "row"),
+            parseJsExpr(coerceExpr(type, "rawVal")),
+          ),
+          loc,
+        ),
+        b.exprStmt(b.assign(b.id(`${t.name}_stagedColMask${wordIdx}`), b.lit(bitMask), "|=")),
+      ];
       if (useRowSelOnWrite) {
-        lines.push(`  ${t.name}_stagedSel.mark(row, ${t.archVar}.count);`);
+        setBody.push(
+          b.exprStmt(
+            b.call(b.memberChain(`${t.name}_stagedSel`, "mark"), [
+              b.id("row"),
+              b.memberChain(t.archVar, "count"),
+            ]),
+          ),
+        );
       }
-      lines.push(`  scheduleFlush();`);
-      lines.push(`}`);
-      lines.push("");
-      lines.push(`export function ${t.name}_update_${colName}(id, myGen, fn) {`);
-      lines.push(`  if (${t.archVar}.alive[id] === 0 || ${t.archVar}.gen[id] !== myGen) return;`);
-      lines.push(`  const row = ${t.archVar}.idToRow[id];`);
+      setBody.push(b.exprStmt(b.call("scheduleFlush")));
+      const setFn = b.fnDecl(`${t.name}_set_${colName}`, ["id", "myGen", "rawVal"], setBody);
+      if (loc) setFn.loc = loc;
+      emitter.stmt(b.exportDecl(setFn));
+
       const prevRead = formatColRead(`${t.archVar}.cols.${colName}__next[row]`, type);
-      lines.push(`  ${t.archVar}.cols.${colName}__next[row] = ${coerceExpr(type, `fn(${prevRead})`)};`);
-      lines.push(`  ${t.name}_stagedColMask${wordIdx} |= ${bitMask};`);
+      const updBody: AstNode[] = [
+        aliveGuard(),
+        rowDecl(),
+        b.exprStmt(
+          b.assign(
+            b.idx(b.memberChain(t.archVar, "cols", `${colName}__next`), "row"),
+            parseJsExpr(coerceExpr(type, `fn(${prevRead})`)),
+          ),
+          loc,
+        ),
+        b.exprStmt(b.assign(b.id(`${t.name}_stagedColMask${wordIdx}`), b.lit(bitMask), "|=")),
+      ];
       if (useRowSelOnWrite) {
-        lines.push(`  ${t.name}_stagedSel.mark(row, ${t.archVar}.count);`);
+        updBody.push(
+          b.exprStmt(
+            b.call(b.memberChain(`${t.name}_stagedSel`, "mark"), [
+              b.id("row"),
+              b.memberChain(t.archVar, "count"),
+            ]),
+          ),
+        );
       }
-      lines.push(`  scheduleFlush();`);
-      lines.push(`}`);
-      lines.push("");
+      updBody.push(b.exprStmt(b.call("scheduleFlush")));
+      const updFn = b.fnDecl(`${t.name}_update_${colName}`, ["id", "myGen", "fn"], updBody);
+      if (loc) updFn.loc = loc;
+      emitter.stmt(b.exportDecl(updFn));
     }
 
     for (const rec of t.records.values()) {
       if (t.escapedRecords.has(rec.recColName)) {
-        lines.push(`function ${t.name}_read_${rec.recColName}(row) {`);
-        lines.push(`  const _p = ${t.archVar}.cols.__rec_${rec.recColName}[row];`);
-        for (const f of rec.fields) {
-          const readExpr = formatColRead(
-            `${t.archVar}.cols.${f.colName}[row]`,
-            f.type,
-          );
-          lines.push(`  _p.${f.fieldName} = ${readExpr};`);
-        }
-        lines.push(`  return _p;`);
-        lines.push(`}`);
-        lines.push("");
+        const readBody: AstNode[] = [
+          b.varDecl(
+            "const",
+            "_p",
+            b.idx(b.memberChain(t.archVar, "cols", `__rec_${rec.recColName}`), "row"),
+          ),
+          ...rec.fields.map((f) =>
+            b.exprStmt(
+              b.assign(
+                b.memberChain("_p", f.fieldName),
+                parseJsExpr(formatColRead(`${t.archVar}.cols.${f.colName}[row]`, f.type)),
+              ),
+            ),
+          ),
+          b.ret(b.id("_p")),
+        ];
+        const readFn = b.fnDecl(`${t.name}_read_${rec.recColName}`, ["row"], readBody);
+        if (rec.loc) readFn.loc = rec.loc;
+        emitter.stmt(readFn);
       }
 
       if (rec.isMemo) continue;
@@ -212,76 +275,100 @@ export function emitTablesAndWriters(ctx: EmitContext): void {
       const wordMasks = new Map<number, number>();
       for (const f of rec.fields) {
         const aMeta = t.atomics.get(f.colName)!;
-        wordMasks.set(
-          aMeta.wordIdx,
-          (wordMasks.get(aMeta.wordIdx) ?? 0) | aMeta.bitMask,
-        );
+        wordMasks.set(aMeta.wordIdx, (wordMasks.get(aMeta.wordIdx) ?? 0) | aMeta.bitMask);
       }
+      const markStmts = (): AstNode[] => {
+        const out: AstNode[] = [];
+        for (const [wIdx, mask] of wordMasks) {
+          out.push(b.exprStmt(b.assign(b.id(`${t.name}_stagedColMask${wIdx}`), b.lit(mask), "|=")));
+        }
+        if (useRowSelOnWrite) {
+          out.push(
+            b.exprStmt(
+              b.call(b.memberChain(`${t.name}_stagedSel`, "mark"), [
+                b.id("row"),
+                b.memberChain(t.archVar, "count"),
+              ]),
+            ),
+          );
+        }
+        out.push(b.exprStmt(b.call("scheduleFlush")));
+        return out;
+      };
 
-      lines.push(`export function ${t.name}_set_rec_${rec.recColName}(id, myGen, rawObj) {`);
-      lines.push(`  if (${t.archVar}.alive[id] === 0 || ${t.archVar}.gen[id] !== myGen) return;`);
-      lines.push(`  const row = ${t.archVar}.idToRow[id];`);
-      for (const f of rec.fields) {
-        lines.push(
-          `  ${t.archVar}.cols.${f.colName}__next[row] = ${coerceExpr(f.type, `rawObj.${f.fieldName}`)};`,
-        );
-      }
-      for (const [wIdx, mask] of wordMasks) {
-        lines.push(`  ${t.name}_stagedColMask${wIdx} |= ${mask};`);
-      }
-      if (useRowSelOnWrite) {
-        lines.push(`  ${t.name}_stagedSel.mark(row, ${t.archVar}.count);`);
-      }
-      lines.push(`  scheduleFlush();`);
-      lines.push(`}`);
-      lines.push("");
-
-      const argNames = rec.fields.map((_, i) => `__v${i}`);
-      lines.push(
-        `export function ${t.name}_set_rec_args_${rec.recColName}(id, myGen, ${argNames.join(", ")}) {`,
+      // _set_rec_
+      const setRecFn = b.fnDecl(
+        `${t.name}_set_rec_${rec.recColName}`,
+        ["id", "myGen", "rawObj"],
+        [
+          aliveGuard(),
+          rowDecl(),
+          ...rec.fields.map((f) =>
+            b.exprStmt(
+              b.assign(
+                b.idx(b.memberChain(t.archVar, "cols", `${f.colName}__next`), "row"),
+                parseJsExpr(coerceExpr(f.type, `rawObj.${f.fieldName}`)),
+              ),
+              rec.loc,
+            ),
+          ),
+          ...markStmts(),
+        ],
       );
-      lines.push(`  if (${t.archVar}.alive[id] === 0 || ${t.archVar}.gen[id] !== myGen) return;`);
-      lines.push(`  const row = ${t.archVar}.idToRow[id];`);
-      for (let i = 0; i < rec.fields.length; i++) {
-        const f = rec.fields[i];
-        lines.push(
-          `  ${t.archVar}.cols.${f.colName}__next[row] = ${coerceExpr(f.type, argNames[i])};`,
-        );
-      }
-      for (const [wIdx, mask] of wordMasks) {
-        lines.push(`  ${t.name}_stagedColMask${wIdx} |= ${mask};`);
-      }
-      if (useRowSelOnWrite) {
-        lines.push(`  ${t.name}_stagedSel.mark(row, ${t.archVar}.count);`);
-      }
-      lines.push(`  scheduleFlush();`);
-      lines.push(`}`);
-      lines.push("");
+      if (rec.loc) setRecFn.loc = rec.loc;
+      emitter.stmt(b.exportDecl(setRecFn));
 
-      lines.push(`export function ${t.name}_update_rec_${rec.recColName}(id, myGen, fn) {`);
-      lines.push(`  if (${t.archVar}.alive[id] === 0 || ${t.archVar}.gen[id] !== myGen) return;`);
-      lines.push(`  const row = ${t.archVar}.idToRow[id];`);
-      const stagedObjProps = rec.fields
-        .map(
-          (f) =>
-            `${f.fieldName}: ${formatColRead(`${t.archVar}.cols.${f.colName}__next[row]`, f.type)}`,
-        )
-        .join(", ");
-      lines.push(`  const _next = fn({ ${stagedObjProps} });`);
-      for (const f of rec.fields) {
-        lines.push(
-          `  ${t.archVar}.cols.${f.colName}__next[row] = ${coerceExpr(f.type, `_next.${f.fieldName}`)};`,
-        );
-      }
-      for (const [wIdx, mask] of wordMasks) {
-        lines.push(`  ${t.name}_stagedColMask${wIdx} |= ${mask};`);
-      }
-      if (useRowSelOnWrite) {
-        lines.push(`  ${t.name}_stagedSel.mark(row, ${t.archVar}.count);`);
-      }
-      lines.push(`  scheduleFlush();`);
-      lines.push(`}`);
-      lines.push("");
+      // _set_rec_args_
+      const argNames = rec.fields.map((_, i) => `__v${i}`);
+      const setRecArgsFn = b.fnDecl(
+        `${t.name}_set_rec_args_${rec.recColName}`,
+        ["id", "myGen", ...argNames],
+        [
+          aliveGuard(),
+          rowDecl(),
+          ...rec.fields.map((f, i) =>
+            b.exprStmt(
+              b.assign(
+                b.idx(b.memberChain(t.archVar, "cols", `${f.colName}__next`), "row"),
+                parseJsExpr(coerceExpr(f.type, argNames[i])),
+              ),
+              rec.loc,
+            ),
+          ),
+          ...markStmts(),
+        ],
+      );
+      if (rec.loc) setRecArgsFn.loc = rec.loc;
+      emitter.stmt(b.exportDecl(setRecArgsFn));
+
+      // _update_rec_
+      const stagedObj = b.obj(
+        rec.fields.map((f) => [
+          f.fieldName,
+          parseJsExpr(formatColRead(`${t.archVar}.cols.${f.colName}__next[row]`, f.type)),
+        ]),
+      );
+      const updRecFn = b.fnDecl(
+        `${t.name}_update_rec_${rec.recColName}`,
+        ["id", "myGen", "fn"],
+        [
+          aliveGuard(),
+          rowDecl(),
+          b.varDecl("const", "_next", b.call("fn", [stagedObj])),
+          ...rec.fields.map((f) =>
+            b.exprStmt(
+              b.assign(
+                b.idx(b.memberChain(t.archVar, "cols", `${f.colName}__next`), "row"),
+                parseJsExpr(coerceExpr(f.type, `_next.${f.fieldName}`)),
+              ),
+              rec.loc,
+            ),
+          ),
+          ...markStmts(),
+        ],
+      );
+      if (rec.loc) updRecFn.loc = rec.loc;
+      emitter.stmt(b.exportDecl(updRecFn));
     }
   }
 }

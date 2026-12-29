@@ -121,7 +121,7 @@ function compileAndLoad(source: string) {
     (m) => m[1],
   );
   const js = code
-    .replace(/^import (.*) from "levia-js";/m, "const $1 = rt;")
+    .replace(/^import ([\s\S]*?) from ["']levia-js["'];/m, "const $1 = rt;")
     .replace(/export /g, "");
   return new Function("rt", js + "\nreturn {" + names.join(",") + "}")(runtime);
 }

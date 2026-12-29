@@ -44,8 +44,18 @@ export function rewriteInScope(
     /** Wrap top-level return statements in an IIFE (default true for system mode) */
     wrapEarlyReturn?: boolean;
   },
-): { code: string; deps: ColumnRef[]; usesId: boolean } {
+): {
+  code: string;
+  deps: ColumnRef[];
+  usesId: boolean;
+  selfColReads: Set<string>;
+  inlineStagedWords: Set<number>;
+  usesDirty: boolean;
+} {
   const { tables } = ctx;
+  const selfColReads = new Set<string>();
+  const inlineStagedWords = new Set<number>();
+  let usesDirty = false;
   const makeAncestorIdExpr = (
     targetTableIdx: number,
     fromTableIdx: number,
@@ -68,8 +78,11 @@ export function rewriteInScope(
     rowVar: string,
     idVar: string,
     nested: boolean,
-  ) =>
-    planMakeRowAccessExpr(
+  ) => {
+    if (targetTableIdx === scope.table.index) {
+      selfColReads.add(colName);
+    }
+    return planMakeRowAccessExpr(
       tables,
       targetTableIdx,
       fromTableIdx,
@@ -78,6 +91,7 @@ export function rewriteInScope(
       idVar,
       nested,
     );
+  };
   const { ast, text, unwrap } = parseSnippetWithOxc(source, kind);
   const depsMap = new Map<string, ColumnRef>();
   let usesId = false;
@@ -478,6 +492,10 @@ export function rewriteInScope(
       );
       const aMeta = targetTable.atomics.get(ref.colName)!;
       if (opts.mode === "system") {
+        usesDirty = true;
+        if (ref.tableIdx === scope.table.index) {
+          inlineStagedWords.add(aMeta.wordIdx);
+        }
         const markExpr =
           ref.tableIdx === scope.table.index
             ? targetTable.isLoop
@@ -522,6 +540,10 @@ export function rewriteInScope(
       const prevRead = formatColRead(nextAcc, ref.type);
       const aMeta = targetTable.atomics.get(ref.colName)!;
       if (opts.mode === "system") {
+        usesDirty = true;
+        if (ref.tableIdx === scope.table.index) {
+          inlineStagedWords.add(aMeta.wordIdx);
+        }
         const markExpr =
           ref.tableIdx === scope.table.index
             ? targetTable.isLoop
@@ -605,7 +627,11 @@ export function rewriteInScope(
     }
     const markParts: string[] = [];
     if (opts.mode === "system") {
+      usesDirty = true;
       for (const [wIdx, mask] of wordMasks) {
+        if (targetTable.index === scope.table.index) {
+          inlineStagedWords.add(wIdx);
+        }
         markParts.push(
           targetTable.index === scope.table.index
             ? `__sm${wIdx} |= ${mask}`
@@ -1065,5 +1091,12 @@ export function rewriteInScope(
     }
   }
 
-  return { code, deps: [...depsMap.values()], usesId };
+  return {
+    code,
+    deps: [...depsMap.values()],
+    usesId,
+    selfColReads,
+    inlineStagedWords,
+    usesDirty,
+  };
 }

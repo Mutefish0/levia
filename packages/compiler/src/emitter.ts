@@ -1,15 +1,27 @@
+import { walk } from "estree-walker";
+import {
+  b,
+  LineIndex,
+  parseJsStmts,
+  printAst,
+  type AstNode,
+  type SourceLoc,
+} from "./ast-builder.js";
+
 /**
- * Structured slotted ESM emitter for the Levia compiler.
+ * Structured ESTree AST emitter for the Levia compiler.
  *
  * Keeps module imports, module prelude, backend module initializers, and generated
- * streaming-database sections in independent slots so serialization never relies on
- * post-hoc regex splicing — and provides a single clean seam for Source Maps later.
+ * streaming-database statements in independent AST slots and prints the final
+ * ESTree Program in one pass via `esrap` with full V3 SourceMap support.
  */
 export class CodeEmitter {
   private readonly importsBySpec = new Map<string, Set<string>>();
   private readonly moduleInits = new Set<string>();
   private preludeCode = "";
+  private readonly bodyStmts: AstNode[] = [];
   private readonly bodyLines: string[] = [];
+  private readonly lineLocs = new Map<number, SourceLoc>();
 
   addImport(specifier: string, ...names: string[]): void {
     let set = this.importsBySpec.get(specifier);
@@ -34,51 +46,119 @@ export class CodeEmitter {
     this.preludeCode = code ? code.trim() : "";
   }
 
-  line(text = ""): void {
-    this.bodyLines.push(text);
+  stmt(node: AstNode): void {
+    this.flushPendingLines();
+    this.bodyStmts.push(node);
   }
 
-  lines(items: readonly string[]): void {
-    for (const item of items) {
-      this.bodyLines.push(item);
+  stmts(nodes: readonly AstNode[]): void {
+    this.flushPendingLines();
+    for (let i = 0; i < nodes.length; i++) {
+      this.bodyStmts.push(nodes[i]);
     }
   }
 
-  /**
-   * Expose the backing body buffer for tight inner loops that push many lines.
-   */
+  line(text = "", loc?: SourceLoc): void {
+    const startIdx = this.bodyLines.length;
+    this.bodyLines.push(text);
+    if (loc) {
+      const subLines = text.split("\n");
+      for (let i = 0; i < subLines.length; i++) {
+        this.lineLocs.set(startIdx + i, loc);
+      }
+    }
+  }
+
+  lines(items: readonly string[], loc?: SourceLoc): void {
+    for (const item of items) {
+      this.line(item, loc);
+    }
+  }
+
   get buffer(): string[] {
     return this.bodyLines;
   }
 
-  toCode(): string {
-    const sections: string[] = [];
-    const importLines: string[] = [];
-    // Emit "levia-js" first for deterministic, readable output, then other specifiers sorted.
-    const specs = [...this.importsBySpec.keys()].sort((a, b) => {
+  private flushPendingLines(): void {
+    if (this.bodyLines.length === 0) return;
+    // Expand any multi-line strings so 0-based line indices align 1:1 with `raw`
+    const flatLines: string[] = [];
+    const flatLocs = new Map<number, SourceLoc>();
+    for (let i = 0; i < this.bodyLines.length; i++) {
+      const loc = this.lineLocs.get(i);
+      const parts = this.bodyLines[i].split("\n");
+      for (let j = 0; j < parts.length; j++) {
+        if (loc) flatLocs.set(flatLines.length, loc);
+        flatLines.push(parts[j]);
+      }
+    }
+    const raw = flatLines.join("\n");
+    this.bodyLines.length = 0;
+    this.lineLocs.clear();
+    if (raw.trim()) {
+      const stmts = parseJsStmts(raw);
+      if (flatLocs.size > 0) {
+        const idx = new LineIndex(raw);
+        for (const st of stmts) {
+          walk(st as any, {
+            enter(node: any) {
+              if (typeof node.start === "number") {
+                const pos = idx.positionAt(node.start);
+                const mapped = flatLocs.get(pos.line - 1);
+                if (mapped) {
+                  node.loc = mapped;
+                }
+              }
+            },
+          });
+        }
+      }
+      this.bodyStmts.push(...stmts);
+    }
+  }
+
+  toProgram(): AstNode {
+    this.flushPendingLines();
+    const programBody: AstNode[] = [];
+
+    // 1. Imports ("levia-js" first, then sorted specifiers)
+    const specs = [...this.importsBySpec.keys()].sort((a, bSpec) => {
       if (a === "levia-js") return -1;
-      if (b === "levia-js") return 1;
-      return a.localeCompare(b);
+      if (bSpec === "levia-js") return 1;
+      return a.localeCompare(bSpec);
     });
     for (const spec of specs) {
       const set = this.importsBySpec.get(spec)!;
       if (set.size === 0) continue;
-      const sorted = [...set].sort().join(", ");
-      importLines.push(`import { ${sorted} } from ${JSON.stringify(spec)};`);
+      programBody.push(b.importDecl(spec, [...set].sort()));
     }
-    if (importLines.length > 0) {
-      sections.push(importLines.join("\n"));
-    }
+
+    // 2. Module prelude (user constants / helper functions / non-Levia imports)
     if (this.preludeCode) {
-      sections.push(this.preludeCode);
+      programBody.push(...parseJsStmts(this.preludeCode));
     }
+
+    // 3. Backend module initializers
     if (this.moduleInits.size > 0) {
-      sections.push([...this.moduleInits].join("\n"));
+      programBody.push(...parseJsStmts([...this.moduleInits].join("\n")));
     }
-    const body = this.bodyLines.join("\n").replace(/^\n+/, "");
-    if (body) {
-      sections.push(body);
+
+    // 4. Generated streaming-database statements
+    for (let i = 0; i < this.bodyStmts.length; i++) {
+      programBody.push(this.bodyStmts[i]);
     }
-    return sections.join("\n\n");
+
+    return b.program(programBody);
+  }
+
+  toResult(opts?: {
+    sourceMapSource?: string;
+    sourceMapContent?: string;
+  }): { code: string; map: any } {
+    return printAst(this.toProgram(), opts);
+  }
+
+  toCode(): string {
+    return this.toResult().code;
   }
 }
