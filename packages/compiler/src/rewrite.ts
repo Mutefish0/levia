@@ -35,7 +35,18 @@ export interface ReactiveRewriteOptions {
   forbidMutableLocalsContext?: string;
   propsName?: string;
   mutableLocals?: ReadonlySet<string>;
+  /** 1-level record reactive variable names (forbids direct field mutation like pos.x = 1) */
+  recordVars?: ReadonlySet<string>;
+  /** Reactive record prop keys on propsName (forbids props.pos.x = 1 while allowing plain mutable prop objects like props.log.count++) */
+  recordPropKeys?: ReadonlySet<string>;
   emitField?: (name: string, key: string, nested: boolean) => string | undefined;
+  /** Optional 2-level member access rewrite (e.g. props.pos.x or ctx.pos.x) */
+  emitNestedField?: (
+    objName: string,
+    midProp: string,
+    leafProp: string,
+    nested: boolean,
+  ) => string | undefined;
   /** 读取已提交的当前值 x */
   emitRead: (name: string, nested: boolean) => string;
   /** 生成 setX(value) 写入代码 */
@@ -51,6 +62,22 @@ export interface ReactiveRewriteOptions {
     fnCode: string,
     context: WriteContext,
   ) => string;
+  /** Optional specialized rewrite for record setter calls (zero-alloc literal / functional spread lowering) */
+  emitRecordSetterCall?: (
+    setterKey: string,
+    setterLabel: string,
+    argNode: any,
+    context: WriteContext,
+    helpers: {
+      rewriteExpr: (
+        node: any,
+        extraOverrides?: {
+          shadowParam?: string;
+          resolveParamField?: (fieldName: string) => string | undefined;
+        },
+      ) => { code: string; paramEscaped: boolean };
+    },
+  ) => string | undefined;
   /** 将逃逸为值的 setX 改写为按需缓存的列读取（不提供时禁止作为值传递） */
   emitSetterValue?: (name: string, nested: boolean) => string;
 }
@@ -268,6 +295,11 @@ export function rewriteScopeAware(
     startFnDepth: number,
     startExtraShadows: ReadonlyArray<ReadonlySet<string>>,
     patches: Patch[],
+    paramOverride?: {
+      name: string;
+      resolveField: (fieldName: string) => string | undefined;
+      onEscape: () => void;
+    },
   ): void {
     let currentScope = startScope;
     let fnDepth = startFnDepth;
@@ -275,6 +307,16 @@ export function rewriteScopeAware(
     const extraShadows: ReadonlySet<string>[] = [...startExtraShadows];
     const pushedExtraCount: number[] = [];
     const pushedFnFlags: boolean[] = [];
+
+    function isParamOverride(name: string): boolean {
+      if (!paramOverride || name !== paramOverride.name) return false;
+      // Not shadowed by an inner scope inside subRoot
+      for (let i = extraShadows.length - 1; i >= 0; i--) {
+        if (extraShadows[i].has(name)) return false;
+      }
+      const owner = currentScope.find_owner(name);
+      return owner === startScope || owner === reactiveOwnerScope;
+    }
 
     walk(subRoot, {
       enter(node: any, parent: any) {
@@ -308,20 +350,51 @@ export function rewriteScopeAware(
           return;
         }
 
-        // 3. 拦截 props 写入（props.x = ...）
+        // 3. 拦截 props 写入（props.x = ...）与 record 状态字段写入（pos.x = ... / pos.x++）
         if (
-          options.propsName &&
-          (node.type === "AssignmentExpression" ||
-            node.type === "UpdateExpression")
+          node.type === "AssignmentExpression" ||
+          node.type === "UpdateExpression"
         ) {
           const target = node.left ?? node.argument;
           const owner = target?.object;
           if (
+            options.propsName &&
             owner?.type === "Identifier" &&
             owner.name === options.propsName &&
             !currentScope.find_owner(owner.name)
           ) {
             throw new Error("[Levia] Component props are read-only.");
+          }
+          if (
+            options.recordVars &&
+            target?.type === "MemberExpression" &&
+            owner?.type === "Identifier" &&
+            options.recordVars.has(owner.name) &&
+            isOuterName(owner.name, currentScope, extraShadows)
+          ) {
+            const propLabel =
+              !target.computed && target.property?.type === "Identifier"
+                ? `${owner.name}.${target.property.name}`
+                : owner.name;
+            throw new Error(
+              `[Levia Compiler] Cannot assign directly to reactive record field "${propLabel}". Use its setter function from useState() instead.`,
+            );
+          }
+          if (
+            options.propsName &&
+            options.recordPropKeys &&
+            target?.type === "MemberExpression" &&
+            owner?.type === "MemberExpression" &&
+            !owner.computed &&
+            owner.object?.type === "Identifier" &&
+            owner.object.name === options.propsName &&
+            owner.property?.type === "Identifier" &&
+            options.recordPropKeys.has(owner.property.name) &&
+            !currentScope.find_owner(owner.object.name)
+          ) {
+            throw new Error(
+              `[Levia Compiler] Cannot assign directly to reactive record prop "${owner.object.name}.${owner.property.name}".`,
+            );
           }
         }
 
@@ -373,12 +446,68 @@ export function rewriteScopeAware(
 
             const ctx: WriteContext =
               fnDepth > 0 ? "external" : initialWriteContext;
+            const unwrappedArg = unwrapParens(arg);
+
+            if (options.emitRecordSetterCall) {
+              const recordReplacement = options.emitRecordSetterCall(
+                setterKey,
+                setterLabel,
+                unwrappedArg,
+                ctx,
+                {
+                  rewriteExpr(subNode, extraOverrides) {
+                    const subPatches: Patch[] = [];
+                    let paramEscaped = false;
+                    const subScope = scopeMap.get(subNode) ?? currentScope;
+                    const nextExtra = extraOverrides?.shadowParam
+                      ? [...extraShadows, new Set([extraOverrides.shadowParam])]
+                      : extraShadows;
+                    walkSubtree(
+                      subNode,
+                      subScope,
+                      fnDepth,
+                      extraOverrides?.resolveParamField ? extraShadows : nextExtra,
+                      subPatches,
+                      extraOverrides?.shadowParam &&
+                        extraOverrides?.resolveParamField
+                        ? {
+                            name: extraOverrides.shadowParam,
+                            resolveField: extraOverrides.resolveParamField,
+                            onEscape: () => {
+                              paramEscaped = true;
+                            },
+                          }
+                        : undefined,
+                    );
+                    return {
+                      code: applyPatches(
+                        source,
+                        subNode.start,
+                        subNode.end,
+                        subPatches,
+                      ),
+                      paramEscaped,
+                    };
+                  },
+                },
+              );
+              if (recordReplacement !== undefined) {
+                recordWrite(setterKey, ctx);
+                patches.push({
+                  start: node.start,
+                  end: node.end,
+                  replacement: recordReplacement,
+                });
+                this.skip();
+                return;
+              }
+            }
+
             const argPatches: Patch[] = [];
             walkSubtree(arg, currentScope, fnDepth, extraShadows, argPatches);
             const argCode = applyPatches(source, arg.start, arg.end, argPatches);
 
             recordWrite(setterKey, ctx);
-            const unwrappedArg = unwrapParens(arg);
             const isUpdaterFn =
               unwrappedArg?.type === "ArrowFunctionExpression" ||
               unwrappedArg?.type === "FunctionExpression";
@@ -521,7 +650,49 @@ export function rewriteScopeAware(
           }
         }
 
-        // 9. 自定义字段访问改写（如 props.foo / item.x）
+        // 8.5 参数成员替换（用于 record setter 的 (prev) => ({ ...prev, x: prev.x + 1 })）
+        if (
+          paramOverride &&
+          node.type === "MemberExpression" &&
+          !node.computed &&
+          node.object?.type === "Identifier" &&
+          node.property?.type === "Identifier" &&
+          isParamOverride(node.object.name)
+        ) {
+          const rep = paramOverride.resolveField(node.property.name);
+          if (rep !== undefined) {
+            patches.push({ start: node.start, end: node.end, replacement: rep });
+            this.skip();
+            return;
+          }
+        }
+
+        // 9a. 2 层成员访问改写（如 props.pos.x / ctx.pos.x）
+        if (
+          options.emitNestedField &&
+          node.type === "MemberExpression" &&
+          !node.computed &&
+          node.property?.type === "Identifier" &&
+          node.object?.type === "MemberExpression" &&
+          !node.object.computed &&
+          node.object.object?.type === "Identifier" &&
+          node.object.property?.type === "Identifier" &&
+          isReactive(node.object.object.name, currentScope, extraShadows)
+        ) {
+          const replacement = options.emitNestedField(
+            node.object.object.name,
+            node.object.property.name,
+            node.property.name,
+            fnDepth > 0,
+          );
+          if (replacement) {
+            patches.push({ start: node.start, end: node.end, replacement });
+            this.skip();
+            return;
+          }
+        }
+
+        // 9. 自定义字段访问改写（如 props.foo / item.x / pos.x）
         if (
           options.emitField &&
           node.type === "MemberExpression" &&
@@ -548,6 +719,11 @@ export function rewriteScopeAware(
           !(parent?.type === "VariableDeclarator" && parent.id === node) &&
           isReference(node, parent)
         ) {
+          if (paramOverride && isParamOverride(node.name)) {
+            paramOverride.onEscape();
+            this.skip();
+            return;
+          }
           if (isSetter(node.name, currentScope, extraShadows)) {
             if (!options.emitSetterValue) {
               throwSetterAsValue(node.name);

@@ -4,9 +4,9 @@ import type {
   ComponentIR,
 } from "./ir.js";
 import { partitionProgram } from "./partition.js";
-import { flattenProgram } from "./flatten.js";
+import { flattenProgram } from "./flatten/index.js";
 import { optimizeProgram } from "./optimize.js";
-import { emitProgram } from "./emit.js";
+import { emitProgram } from "./emit/index.js";
 
 /**
  * Whole-program Levia compiler pipeline:

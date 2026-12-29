@@ -5,6 +5,18 @@ import type {
   PartitionHeuristicOptions,
 } from "./partition.js";
 
+export interface RecordFieldIR {
+  name: string;
+  type: AtomicType;
+}
+
+export interface RecordDeclIR {
+  name: string;
+  setterName?: string;
+  fields: RecordFieldIR[];
+  initExpr: string;
+}
+
 export interface AtomicDeclIR {
   name: string;
   setterName?: string;
@@ -18,7 +30,9 @@ export type HookStepIR =
 
 export interface MemoDeclIR {
   name: string;
-  type: AtomicType;
+  type?: AtomicType;
+  /** Present when useMemo<T>() returns a 1-level flat record */
+  fields?: RecordFieldIR[];
   expr: string;
   /** 由编译器语义分析自动收集的依赖 */
   deps: string[];
@@ -126,7 +140,7 @@ export interface ResourceDeclIR {
 }
 
 export type InitStepIR =
-  | { kind: "atomic" | "memo" | "effect" | "list" | "resource"; index: number }
+  | { kind: "atomic" | "record" | "memo" | "effect" | "list" | "resource"; index: number }
   | { kind: "statement"; code: string; bindings: string[]; mutable?: boolean };
 
 export interface ForLoopIR {
@@ -144,6 +158,7 @@ export interface ForLoopIR {
   /** 若该 <List> 嵌套在 <Ctx.Provider> 内，记录最近一层 Provider ID */
   providerId?: string;
   atomics: AtomicDeclIR[];
+  records?: RecordDeclIR[];
   memos: MemoDeclIR[];
   effects: EffectDeclIR[];
   hosts: HostNodeIR[];
@@ -160,6 +175,7 @@ export interface PropTypeInfo {
   name: string;
   kind: "reactive" | "plain";
   scalarType?: AtomicType;
+  recordFields?: RecordFieldIR[];
 }
 
 export interface ComponentIR {
@@ -170,6 +186,7 @@ export interface ComponentIR {
   propTypes?: Record<string, PropTypeInfo>;
   contexts?: ContextUseIR[];
   atomics: AtomicDeclIR[];
+  records?: RecordDeclIR[];
   memos: MemoDeclIR[];
   effects: EffectDeclIR[];
   lists?: ListDeclIR[];

@@ -16,10 +16,19 @@ export interface ColumnRef {
   kind: "atomic" | "memo";
 }
 
+export interface RecordRef {
+  tableIdx: number;
+  /** Base record identifier on owner table (without __field suffix) */
+  recColName: string;
+  fields: Array<{ fieldName: string; colRef: ColumnRef }>;
+}
+
 export interface PropBinding {
   kind: "reactive" | "setter" | "listId" | "callback" | "plain" | "frozen";
   /** For reactive or setter prop: points directly to source column */
   colRef?: ColumnRef;
+  /** For Reactive<Record> or StateSetter<Record> prop: points to owner table's record columns */
+  recordRef?: RecordRef;
   /** Dynamic emitter for cross-table / nested-safe access */
   emitAccess?: (
     fromTableIdx: number,
@@ -82,9 +91,17 @@ export interface FlattenedHost {
 export interface FlattenedHookStep {
   kind: "memo" | "effect";
   guard?: HostGuardIR;
-  /** For memo */
+  /** For scalar memo */
   colName?: string;
   type?: AtomicType;
+  /** For 1-level record memo */
+  recordFields?: Array<{
+    fieldName: string;
+    colName: string;
+    type: AtomicType;
+    /** Present when memo expression is a direct object literal (zero-alloc path) */
+    sysFieldExpr?: string;
+  }>;
   sysCode: string;
   mountCode: string;
   deps: ColumnRef[];
@@ -126,6 +143,16 @@ export interface TableSpec {
       bitMask: number;
     }
   >;
+  records: Map<
+    string,
+    {
+      recColName: string;
+      isMemo?: boolean;
+      fields: Array<{ fieldName: string; colName: string; type: AtomicType }>;
+    }
+  >;
+  /** Record colNames that escaped as whole objects and need a lazy-synced __rec_<name> cache col */
+  escapedRecords: Set<string>;
   memos: Map<string, { colName: string; type: AtomicType }>;
   lists: Map<string, { colName: string; decl: ListDeclIR }>;
   subscribed: Set<string>;
@@ -187,6 +214,7 @@ export interface SteadyStep {
   depsKey: string;
   depMasks: Map<string, DepMaskEntry>;
   writesSelfMemo: string | null;
+  writesSelfMemos?: string[];
   readsSelfCols: Set<string>;
   isPure: boolean;
   usesId: boolean;
@@ -299,6 +327,32 @@ export function makeAncestorIdExpr(
   }
   ensureAncestorIdCol(tables, fromTableIdx, targetTableIdx);
   return `${fromTable.archVar}.cols.__ancId_${targetTableIdx}[${curRow}]`;
+}
+
+export function makeRowIndexExpr(
+  tables: readonly TableSpec[],
+  targetTableIdx: number,
+  fromTableIdx: number,
+  rowVar: string,
+  idVar: string,
+  nested: boolean,
+): string {
+  const targetTable = tables[targetTableIdx];
+  if (targetTableIdx === fromTableIdx) {
+    return nested ? `${targetTable.archVar}.idToRow[${idVar}]` : rowVar;
+  }
+  const fromTable = tables[fromTableIdx];
+  const curRow = nested
+    ? `${fromTable.archVar}.idToRow[${idVar}]`
+    : rowVar;
+  let pidExpr: string;
+  if (fromTable.parentTableIdx === targetTableIdx) {
+    pidExpr = `${fromTable.archVar}.cols.__parentId[${curRow}]`;
+  } else {
+    ensureAncestorIdCol(tables, fromTableIdx, targetTableIdx);
+    pidExpr = `${fromTable.archVar}.cols.__ancId_${targetTableIdx}[${curRow}]`;
+  }
+  return `${targetTable.archVar}.idToRow[${pidExpr}]`;
 }
 
 export function makeRowAccessExpr(

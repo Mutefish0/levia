@@ -21,6 +21,8 @@ import type {
   MemoDeclIR,
   ParsedModule,
   PropTypeInfo,
+  RecordDeclIR,
+  RecordFieldIR,
   ResourceDeclIR,
   TemplateOrderItemIR,
 } from "./ir.js";
@@ -217,6 +219,60 @@ function resolveTypeMembers(
   return null;
 }
 
+function extractRecordFields(
+  typeNode: any,
+  source: string,
+  types: Map<string, any>,
+  context: string,
+): RecordFieldIR[] | null {
+  const members = resolveTypeMembers(typeNode, types);
+  if (!members) return null;
+  if (members.length === 0) {
+    throw new Error(
+      `[Levia] ${context} record type must declare at least 1 field.`,
+    );
+  }
+  const fields: RecordFieldIR[] = [];
+  const seen = new Set<string>();
+  for (const member of members) {
+    if (
+      member.type !== "TSPropertySignature" ||
+      member.computed ||
+      !member.typeAnnotation?.typeAnnotation
+    ) {
+      throw new Error(
+        `[Levia] ${context} record members must be plain typed properties.`,
+      );
+    }
+    if (member.optional) {
+      throw new Error(
+        `[Levia] ${context} record fields cannot be optional.`,
+      );
+    }
+    if (member.key?.type !== "Identifier") {
+      throw new Error(
+        `[Levia] ${context} record property keys must be plain identifiers.`,
+      );
+    }
+    const fieldName: string = member.key.name;
+    if (seen.has(fieldName)) {
+      throw new Error(
+        `[Levia] Duplicate record field "${fieldName}" in ${context}.`,
+      );
+    }
+    seen.add(fieldName);
+    const fieldTypeNode = member.typeAnnotation.typeAnnotation;
+    const resolvedFieldType = resolveAtomicTypeNode(fieldTypeNode);
+    if (!resolvedFieldType) {
+      throw new Error(
+        `[Levia] ${context} record field "${fieldName}" must be a scalar type (number, boolean, string, or fixed-width atomic); 2-level nested objects/arrays are not supported (got "${slice(source, fieldTypeNode)}").`,
+      );
+    }
+    fields.push({ name: fieldName, type: resolvedFieldType });
+  }
+  return fields;
+}
+
 function extractListItemFields(
   call: any,
   source: string,
@@ -310,7 +366,6 @@ function extractDepsArray(
     } else if (
       item?.type === "MemberExpression" &&
       !item.computed &&
-      item.object?.type === "Identifier" &&
       item.property?.type === "Identifier"
     ) {
       if (item.property.name === "next") {
@@ -318,8 +373,19 @@ function extractDepsArray(
           `[Levia] "${slice(source, item)}" is a staged value and cannot be used as a dependency in ${context}.`,
         );
       }
-      if (allowedMemberObjects.has(item.object.name)) {
+      if (
+        item.object?.type === "Identifier" &&
+        allowedMemberObjects.has(item.object.name)
+      ) {
         depName = `${item.object.name}.${item.property.name}`;
+      } else if (
+        item.object?.type === "MemberExpression" &&
+        !item.object.computed &&
+        item.object.object?.type === "Identifier" &&
+        item.object.property?.type === "Identifier" &&
+        allowedMemberObjects.has(item.object.object.name)
+      ) {
+        depName = `${item.object.object.name}.${item.object.property.name}.${item.property.name}`;
       }
     }
     if (!depName) {
@@ -577,25 +643,39 @@ function inspectPropsType(
       const typeArgs: any[] = propType.typeArguments?.params ?? [];
       if (typeArgs.length !== 1) {
         throw new Error(
-          `[Levia] Reactive<T> on prop "${propName}" requires 1 fixed-width scalar type argument, e.g. Reactive<i32>.`,
+          `[Levia] Reactive<T> on prop "${propName}" requires 1 scalar or 1-level record type argument, e.g. Reactive<i32>.`,
         );
       }
       const arg = typeArgs[0];
       const resolvedArg = resolveAtomicTypeNode(arg);
-      if (!resolvedArg) {
-        const got =
-          arg?.type === "TSTypeReference" && arg.typeName?.type === "Identifier"
-            ? arg.typeName.name
-            : slice(source, arg);
-        throw new Error(
-          `[Levia] Unsupported scalar type "${got}" in Reactive<T> for prop "${propName}". Expected number, boolean, string, or one of: ${[...VALID_ATOMIC_TYPES].join(", ")}.`,
+      if (resolvedArg) {
+        info[propName] = {
+          name: propName,
+          kind: "reactive",
+          scalarType: resolvedArg,
+        };
+      } else {
+        const recordFields = extractRecordFields(
+          arg,
+          source,
+          types,
+          `Reactive<T> on prop "${propName}"`,
         );
+        if (!recordFields) {
+          const got =
+            arg?.type === "TSTypeReference" && arg.typeName?.type === "Identifier"
+              ? arg.typeName.name
+              : slice(source, arg);
+          throw new Error(
+            `[Levia] Unsupported scalar type "${got}" in Reactive<T> for prop "${propName}". Expected a scalar type or 1-level flat record.`,
+          );
+        }
+        info[propName] = {
+          name: propName,
+          kind: "reactive",
+          recordFields,
+        };
       }
-      info[propName] = {
-        name: propName,
-        kind: "reactive",
-        scalarType: resolvedArg,
-      };
     } else {
       info[propName] = { name: propName, kind: "plain" };
     }
@@ -621,13 +701,24 @@ function validateEffectDeps(
     for (const [k, info] of Object.entries(propTypes)) {
       if (info.kind === "reactive") {
         reactive.add(`${propsParam}.${k}`);
+        if (info.recordFields) {
+          for (const f of info.recordFields) {
+            reactive.add(`${propsParam}.${k}.${f.name}`);
+          }
+        }
       }
     }
   }
   if (propsDestructured && propTypes) {
     for (const [localName, propName] of Object.entries(propsDestructured)) {
-      if (propTypes[propName]?.kind === "reactive") {
+      const info = propTypes[propName];
+      if (info?.kind === "reactive") {
         reactive.add(localName);
+        if (info.recordFields) {
+          for (const f of info.recordFields) {
+            reactive.add(`${localName}.${f.name}`);
+          }
+        }
       }
     }
   }
@@ -639,13 +730,24 @@ function validateEffectDeps(
           for (const [k, info] of Object.entries(decl.fields)) {
             if (info.kind === "reactive") {
               reactive.add(`${c.varName}.${k}`);
+              if (info.recordFields) {
+                for (const f of info.recordFields) {
+                  reactive.add(`${c.varName}.${k}.${f.name}`);
+                }
+              }
             }
           }
         }
         if (c.destructured) {
           for (const [localName, fieldName] of Object.entries(c.destructured)) {
-            if (decl.fields[fieldName]?.kind === "reactive") {
+            const info = decl.fields[fieldName];
+            if (info?.kind === "reactive") {
               reactive.add(localName);
+              if (info.recordFields) {
+                for (const f of info.recordFields) {
+                  reactive.add(`${localName}.${f.name}`);
+                }
+              }
             }
           }
         }
@@ -655,6 +757,7 @@ function validateEffectDeps(
         if (c.destructured) {
           for (const localName of Object.keys(c.destructured)) {
             deferredContextIds.add(localName);
+            deferredContextPrefixes.add(`${localName}.`);
           }
         }
       }
@@ -684,8 +787,20 @@ function validateEffectDeps(
     }
     if (step.kind === "atomic") {
       reactive.add(scope.atomics[step.index].name);
+    } else if (step.kind === "record") {
+      const rec = scope.records![step.index];
+      reactive.add(rec.name);
+      for (const f of rec.fields) {
+        reactive.add(`${rec.name}.${f.name}`);
+      }
     } else if (step.kind === "memo") {
-      reactive.add(scope.memos[step.index].name);
+      const m = scope.memos[step.index];
+      reactive.add(m.name);
+      if (m.fields) {
+        for (const f of m.fields) {
+          reactive.add(`${m.name}.${f.name}`);
+        }
+      }
     }
   }
   for (const loop of scope.loops ?? []) {
@@ -1158,6 +1273,7 @@ function parseComponentFunction(
   }
 
   const atomics: AtomicDeclIR[] = [];
+  const records: RecordDeclIR[] = [];
   const memos: MemoDeclIR[] = [];
   const effects: EffectDeclIR[] = [];
   const lists: ListDeclIR[] = [];
@@ -1166,6 +1282,13 @@ function parseComponentFunction(
   const allowedMemberObjects = new Set<string>();
   if (propsParam && !propsDestructured) {
     allowedMemberObjects.add(propsParam);
+  }
+  if (propsDestructured && propTypes) {
+    for (const [localName, propName] of Object.entries(propsDestructured)) {
+      if (propTypes[propName]?.recordFields) {
+        allowedMemberObjects.add(localName);
+      }
+    }
   }
   const pipeline: HookStepIR[] = [];
   const init: InitStepIR[] = [];
@@ -1218,7 +1341,6 @@ function parseComponentFunction(
                 "[Levia] useState<T>(initialValue) requires 1 argument.",
               );
             }
-            const type = extractGenericAtomicType(initExpr, source, "useState()");
             const setterName: string | undefined =
               elems[1]?.type === "Identifier" ? elems[1].name : undefined;
             if (setterName && setterName === elems[0].name) {
@@ -1226,13 +1348,48 @@ function parseComponentFunction(
                 `[Levia] useState<T>() value and setter cannot share the same name "${setterName}".`,
               );
             }
-            init.push({ kind: "atomic", index: atomics.length });
-            atomics.push({
-              name: elems[0].name,
-              ...(setterName ? { setterName } : {}),
-              type,
-              initExpr: slice(source, initExpr.arguments[0]),
-            });
+            const typeArgs: any[] = initExpr.typeArguments?.params ?? [];
+            if (typeArgs.length !== 1) {
+              throw new Error(
+                `[Levia] useState() requires an explicit scalar or 1-level record generic argument, e.g. useState<f32>(0) or useState<{ x: number }>({ x: 0 }).`,
+              );
+            }
+            const typeArg = typeArgs[0];
+            const scalarType = resolveAtomicTypeNode(typeArg);
+            if (scalarType) {
+              init.push({ kind: "atomic", index: atomics.length });
+              atomics.push({
+                name: elems[0].name,
+                ...(setterName ? { setterName } : {}),
+                type: scalarType,
+                initExpr: slice(source, initExpr.arguments[0]),
+              });
+            } else {
+              const fields = extractRecordFields(
+                typeArg,
+                source,
+                types,
+                "useState()",
+              );
+              if (!fields) {
+                const got =
+                  typeArg?.type === "TSTypeReference" &&
+                  typeArg.typeName?.type === "Identifier"
+                    ? typeArg.typeName.name
+                    : slice(source, typeArg);
+                throw new Error(
+                  `[Levia] Unsupported type "${got}" in useState(). Expected a scalar type (${[...VALID_ATOMIC_TYPES].join(", ")}, number, boolean, string) or a 1-level flat record object.`,
+                );
+              }
+              init.push({ kind: "record", index: records.length });
+              records.push({
+                name: elems[0].name,
+                ...(setterName ? { setterName } : {}),
+                fields,
+                initExpr: slice(source, initExpr.arguments[0]),
+              });
+              allowedMemberObjects.add(elems[0].name);
+            }
             continue;
           }
 
@@ -1247,14 +1404,47 @@ function parseComponentFunction(
                 "[Levia] useMemo<T>(fn) takes only 1 argument; dependencies are collected automatically.",
               );
             }
-            const type = extractGenericAtomicType(initExpr, source, "useMemo()");
+            const typeArgs: any[] = initExpr.typeArguments?.params ?? [];
+            if (typeArgs.length !== 1) {
+              throw new Error(
+                `[Levia] useMemo() requires an explicit scalar or 1-level record generic argument, e.g. useMemo<f32>(() => ...) or useMemo<{ x: number }>(() => ...).`,
+              );
+            }
+            const typeArg = typeArgs[0];
+            const scalarType = resolveAtomicTypeNode(typeArg);
             init.push({ kind: "memo", index: memos.length });
-            memos.push({
-              name: decl.id.name,
-              type,
-              expr: extractFunctionExpr(initExpr.arguments[0], source),
-              deps: [],
-            });
+            if (scalarType) {
+              memos.push({
+                name: decl.id.name,
+                type: scalarType,
+                expr: extractFunctionExpr(initExpr.arguments[0], source),
+                deps: [],
+              });
+            } else {
+              const fields = extractRecordFields(
+                typeArg,
+                source,
+                types,
+                "useMemo()",
+              );
+              if (!fields) {
+                const got =
+                  typeArg?.type === "TSTypeReference" &&
+                  typeArg.typeName?.type === "Identifier"
+                    ? typeArg.typeName.name
+                    : slice(source, typeArg);
+                throw new Error(
+                  `[Levia] Unsupported type "${got}" in useMemo(). Expected a scalar type (${[...VALID_ATOMIC_TYPES].join(", ")}, number, boolean, string) or a 1-level flat record object.`,
+                );
+              }
+              memos.push({
+                name: decl.id.name,
+                fields,
+                expr: extractFunctionExpr(initExpr.arguments[0], source),
+                deps: [],
+              });
+              allowedMemberObjects.add(decl.id.name);
+            }
             pipeline.push({ kind: "memo", index: memos.length - 1 });
             continue;
           }
@@ -1323,6 +1513,9 @@ function parseComponentFunction(
                 `useContext(${contextName})`,
               );
               contexts.push({ contextName, destructured });
+              for (const localName of Object.keys(destructured)) {
+                allowedMemberObjects.add(localName);
+              }
             } else {
               throw new Error(
                 "[Levia] useContext() must be assigned to an identifier or 1-level object destructuring pattern.",
@@ -1421,6 +1614,7 @@ function parseComponentFunction(
     ...(propTypes && Object.keys(propTypes).length > 0 ? { propTypes } : {}),
     ...(contexts.length > 0 ? { contexts } : {}),
     atomics,
+    ...(records.length > 0 ? { records } : {}),
     memos,
     effects,
     ...(lists.length > 0 ? { lists } : {}),

@@ -1,0 +1,225 @@
+import type { AtomicType } from "levia-js";
+import type { ForLoopIR, HostGuardIR } from "../ir.js";
+import type { buildCallGraph } from "../call-graph.js";
+import type {
+  FlattenedBranch,
+  FlattenedHost,
+  FlattenedHostProp,
+  PropBinding,
+  SystemSegment,
+  TableSpec,
+} from "../plan.js";
+import {
+  getInitBucket,
+  type FlattenContext,
+  type InstanceScope,
+  type PendingLoopExpansion,
+} from "./context.js";
+import { rewriteInScope } from "./rewrite-scope.js";
+import {
+  resolveChildPropBinding,
+  resolveProviderChain,
+} from "./props-and-context.js";
+import { expandComponent } from "./expand-component.js";
+
+export function expandLoopBody(
+  ctx: FlattenContext,
+  loop: ForLoopIR,
+  childTable: TableSpec,
+  childSeg: SystemSegment,
+  parentScope: InstanceScope,
+  fieldMap: Map<string, AtomicType>,
+  parentCallGraph: ReturnType<typeof buildCallGraph>,
+  parentReactiveNames: ReadonlySet<string>,
+  parentListNames: ReadonlySet<string>,
+  ancestors: Set<string>,
+  pendingLoopsOut: PendingLoopExpansion[],
+  activeContexts: ReadonlyMap<string, Map<string, PropBinding>>,
+): void {
+  const { compMap, tables } = ctx;
+  // Build a synthetic scope for expressions written directly in the <For> JSX body
+  const loopScope: InstanceScope = {
+    table: childTable,
+    prefix: "",
+    propsParam: parentScope.propsParam,
+    ...(parentScope.propsDestructured
+      ? { propsDestructured: parentScope.propsDestructured }
+      : {}),
+    propBindings: parentScope.propBindings,
+    ...(parentScope.contextVars ? { contextVars: parentScope.contextVars } : {}),
+    ...(parentScope.destructuredContexts
+      ? { destructuredContexts: parentScope.destructuredContexts }
+      : {}),
+    localReactive: parentScope.localReactive,
+    localRecords: parentScope.localRecords,
+    localSetters: parentScope.localSetters,
+    localRecordSetters: parentScope.localRecordSetters,
+    localLists: parentScope.localLists,
+    localResources: parentScope.localResources,
+    localStatics: parentScope.localStatics,
+    loopItem: {
+      itemName: loop.itemName,
+      ...(loop.indexName ? { indexName: loop.indexName } : {}),
+      fields: fieldMap,
+    },
+  };
+
+  const branchIdMap = new Map<string, string>();
+  function remapGuard(g?: HostGuardIR): HostGuardIR | undefined {
+    if (!g) return undefined;
+    return {
+      branchId: branchIdMap.get(g.branchId) ?? g.branchId,
+      state: g.state,
+    };
+  }
+
+  const order = loop.templateOrder ?? [
+    ...(loop.branches ?? []).map((_, index) => ({ kind: "if" as const, index })),
+    ...loop.hosts.map((_, index) => ({ kind: "host" as const, index })),
+    ...(loop.children ?? []).map((_, index) => ({ kind: "child" as const, index })),
+    ...(loop.loops ?? []).map((_, index) => ({ kind: "for" as const, index })),
+  ];
+
+  let curSeg = childSeg;
+  for (const item of order) {
+    if (item.kind === "if") {
+      const br = loop.branches![item.index];
+      const globalBranchId = br.id;
+      branchIdMap.set(br.id, globalBranchId);
+
+      const sysRes = rewriteInScope(ctx, br.testExpr, "expr", loopScope, {
+        mode: "system",
+        rowVar: "__r",
+        idVar: "__id",
+        nextPolicy: "readonly",
+        nextPolicyContext: "template condition",
+      });
+      for (const d of sysRes.deps) tables[d.tableIdx].subscribed.add(d.colName);
+
+      const parentGuard = remapGuard(br.parentGuard);
+      const fbr: FlattenedBranch = {
+        id: globalBranchId,
+        tableIdx: childTable.index,
+        segmentIdx: curSeg.index,
+        testSysExpr: sysRes.code,
+        testMountExpr: sysRes.code,
+        deps: sysRes.deps,
+        hasAlternate: br.hasAlternate,
+        ...(parentGuard ? { parentGuard } : {}),
+      };
+      childTable.branches.push(fbr);
+      curSeg.branchIds.push(globalBranchId);
+    } else if (item.kind === "host") {
+      const h = loop.hosts[item.index];
+      const hGuard = remapGuard(h.guard);
+      const props: FlattenedHostProp[] = [];
+      for (const p of h.props) {
+        const isEvent = Boolean(p.isEvent);
+        const sysRes = rewriteInScope(ctx, p.expr, "expr", loopScope, {
+          mode: "system",
+          rowVar: "__r",
+          idVar: "__id",
+          nextPolicy: isEvent ? "callback" : "readonly",
+          nextPolicyContext: isEvent ? "event handler" : "template binding",
+          branchGuard: hGuard,
+        });
+        if (!isEvent) {
+          for (const d of sysRes.deps) {
+            tables[d.tableIdx].subscribed.add(d.colName);
+          }
+        }
+        props.push({
+          propName: p.propName,
+          isEvent,
+          sysCode: sysRes.code,
+          mountCode: sysRes.code,
+          deps: isEvent ? [] : sysRes.deps,
+        });
+      }
+      const fh: FlattenedHost = {
+        colName: h.id,
+        ...(h.tag ? { tag: h.tag } : {}),
+        ...(h.parentHostId ? { parentHostCol: h.parentHostId } : {}),
+        tableIdx: childTable.index,
+        segmentIdx: curSeg.index,
+        guard: hGuard,
+        props,
+      };
+      childTable.hosts.push(fh);
+      curSeg.hosts.push(fh);
+    } else if (item.kind === "child") {
+      const ch = loop.children![item.index];
+      const childComp = compMap.get(ch.componentName);
+      if (!childComp) {
+        throw new Error(
+          `[Levia] Unknown component <${ch.componentName}> inside <List>.`,
+        );
+      }
+      const chGuard = remapGuard(ch.guard);
+      const childPrefix = `c${ctx.nextUid()}_`;
+      const childBindings = new Map<string, PropBinding>();
+      const childInitInsertAt = getInitBucket(curSeg, chGuard).length;
+      for (const p of ch.props) {
+        const pType = childComp.propTypes?.[p.propName];
+        const expectedKind = pType?.kind ?? "plain";
+        childBindings.set(
+          p.propName,
+          resolveChildPropBinding(ctx, 
+            p.propName,
+            p.expr,
+            expectedKind,
+            pType?.scalarType,
+            pType?.recordFields,
+            Boolean(p.isEvent),
+            loopScope,
+            childComp.name,
+            parentCallGraph,
+            parentReactiveNames,
+            parentListNames,
+            {
+              table: childTable,
+              seg: curSeg,
+              guard: chGuard,
+              childPrefix,
+              insertAt: childInitInsertAt,
+            },
+          ),
+        );
+      }
+      const childContexts = resolveProviderChain(ctx, 
+        ch.providerId,
+        loop.providers,
+        activeContexts,
+        loopScope,
+        parentCallGraph,
+        parentReactiveNames,
+        parentListNames,
+        {
+          table: childTable,
+          seg: curSeg,
+          guard: chGuard,
+          childPrefix,
+          insertAt: childInitInsertAt,
+        },
+      );
+      curSeg = expandComponent(
+        ctx,
+        childComp,
+        childTable,
+        curSeg,
+        childPrefix,
+        childBindings,
+        chGuard,
+        ancestors,
+        pendingLoopsOut,
+        childContexts,
+        {
+          itemName: loop.itemName,
+          ...(loop.indexName ? { indexName: loop.indexName } : {}),
+          fields: fieldMap,
+        },
+        ch.parentHostId,
+      );
+    }
+  }
+}

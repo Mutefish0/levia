@@ -186,7 +186,11 @@ export function collectTransitiveBranchDepMasks(
       visitedBranchMemo.add(d.colName);
       for (const sIdx of table.segmentIndices) {
         for (const step of segments[sIdx].hookSteps) {
-          if (step.kind === "memo" && step.colName === d.colName) {
+          if (
+            step.kind === "memo" &&
+            (step.colName === d.colName ||
+              step.recordFields?.some((f) => f.colName === d.colName))
+          ) {
             for (const up of step.deps) queueBranchDeps.push(up);
           }
         }
@@ -244,6 +248,23 @@ export function planSteadyGroups(
     for (const m of step.sysCode.matchAll(selfColReadRe)) {
       readsSelfCols.add(m[1]);
     }
+    if (step.recordFields) {
+      for (const rf of step.recordFields) {
+        if (rf.sysFieldExpr) {
+          for (const m of rf.sysFieldExpr.matchAll(selfColReadRe)) {
+            readsSelfCols.add(m[1]);
+          }
+        }
+      }
+    }
+    const writesSelfMemos =
+      step.kind === "memo"
+        ? step.recordFields
+          ? step.recordFields.map((f) => f.colName)
+          : step.colName
+            ? [step.colName]
+            : []
+        : [];
     steadySteps.push({
       kind: step.kind,
       guard: step.guard,
@@ -252,6 +273,7 @@ export function planSteadyGroups(
       depsKey,
       depMasks: collectDepMasks(deps, tableColBits),
       writesSelfMemo: step.kind === "memo" ? (step.colName ?? null) : null,
+      ...(writesSelfMemos.length > 0 ? { writesSelfMemos } : {}),
       readsSelfCols,
       isPure: step.kind === "memo",
       usesId: step.usesId,
@@ -292,20 +314,19 @@ export function planSteadyGroups(
     // Side-effecting effects must NEVER be reordered relative to each other
     if (!a.isPure && !b.isPure) return false;
     // RAW: if A writes a self memo column that B reads (in deps or body), A must precede B
-    if (a.writesSelfMemo !== null && b.readsSelfCols.has(a.writesSelfMemo)) {
-      return false;
+    const aWrites = a.writesSelfMemos ?? (a.writesSelfMemo ? [a.writesSelfMemo] : []);
+    const bWrites = b.writesSelfMemos ?? (b.writesSelfMemo ? [b.writesSelfMemo] : []);
+    // RAW: if A writes a self memo column that B reads, A must remain before B
+    for (const w of aWrites) {
+      if (b.readsSelfCols.has(w)) return false;
     }
     // WAR: if B writes a self memo column that A reads, B must remain after A
-    if (b.writesSelfMemo !== null && a.readsSelfCols.has(b.writesSelfMemo)) {
-      return false;
+    for (const w of bWrites) {
+      if (a.readsSelfCols.has(w)) return false;
     }
     // WAW: never reorder two writes to the same memo column
-    if (
-      a.writesSelfMemo !== null &&
-      b.writesSelfMemo !== null &&
-      a.writesSelfMemo === b.writesSelfMemo
-    ) {
-      return false;
+    for (const wa of aWrites) {
+      if (bWrites.includes(wa)) return false;
     }
     return true;
   };

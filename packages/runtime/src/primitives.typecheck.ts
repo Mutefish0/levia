@@ -142,9 +142,63 @@ function contracts() {
   void _strState;
   void _setStrState;
   void _strList;
-  // @ts-expect-error mutable object is not a valid scalar type
-  useState<{ a: number }>({ a: 1 });
-  // @ts-expect-error mutable array is not a valid scalar type
+  // 1-level flat record useState (inline, type alias, and interface)
+  type PosType = { x: number; y: number; name: string };
+  interface PosInterface {
+    x: f32;
+    y: f32;
+    active: bool;
+  }
+  const [pos, setPos] = useState<{ x: number; y: number; name: string }>({
+    x: 0,
+    y: 0,
+    name: "origin",
+  });
+  const [pos2, setPos2] = useState<PosInterface>({ x: 1, y: 2, active: true });
+  const reactivePos: Reactive<PosType> = pos;
+  const reactivePosX: Reactive<number> = pos.x;
+  const posSetter: StateSetter<PosType> = setPos;
+  const plainPos: PosType = pos;
+  setPos({ x: 1, y: 2, name: "next" });
+  setPos({ ...pos, x: 10 });
+  setPos((prev) => ({ ...prev, x: prev.x + 1 }));
+  setPos2((prev) => ({ ...prev, active: !prev.active }));
+  useEffect(() => {}, [pos]);
+  useEffect(() => {}, [pos.x, pos.name]);
+  void reactivePos;
+  void reactivePosX;
+  void posSetter;
+  void plainPos;
+  void pos2;
+  // 1-level flat record useMemo
+  const doubledPos = useMemo<PosType>(() => ({
+    x: pos.x * 2,
+    y: pos.y * 2,
+    name: pos.name,
+  }));
+  const reactiveDoubledPos: Reactive<PosType> = doubledPos;
+  const reactiveDoubledX: Reactive<number> = doubledPos.x;
+  useEffect(() => {}, [doubledPos]);
+  useEffect(() => {}, [doubledPos.x]);
+  void reactiveDoubledPos;
+  void reactiveDoubledX;
+  // @ts-expect-error record memo fields are read-only
+  doubledPos.x = 1;
+  // @ts-expect-error 2-level nested object is not allowed in useMemo
+  useMemo<{ a: { b: number } }>(() => ({ a: { b: 1 } }));
+  // @ts-expect-error empty object is not allowed in useMemo
+  useMemo<{}>(() => ({}));
+  // @ts-expect-error array is not allowed in useMemo
+  useMemo<number[]>(() => [1, 2]);
+  // @ts-expect-error record state fields are read-only
+  pos.x = 5;
+  // @ts-expect-error partial updates are not supported (matches React useState)
+  setPos({ x: 1 });
+  // @ts-expect-error 2-level nested object is not allowed in useState
+  useState<{ a: { b: number } }>({ a: { b: 1 } });
+  // @ts-expect-error empty object is not allowed in useState
+  useState<{}>({});
+  // @ts-expect-error mutable array is not a valid state type
   useState<number[]>([1, 2]);
   // @ts-expect-error scalar list is forbidden
   useList<i32>();

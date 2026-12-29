@@ -24,36 +24,65 @@ export type ScalarValue =
   | u64
   | string;
 
+export type RecordValue = {
+  readonly [key: string]: ScalarValue;
+};
+
+export type StateValue = ScalarValue | object;
+
+/**
+ * 校验类型 T 是否为合法的 useState 值类型：标量或 1 层扁平记录对象
+ * （禁止 2 层嵌套对象、数组、函数、空对象；同时兼容 type 与 interface）。
+ */
+export type ValidStateValue<T> = [T] extends [ScalarValue]
+  ? T
+  : T extends readonly unknown[] | ((...args: any[]) => any)
+    ? never
+    : keyof T extends never
+      ? never
+      : T extends { readonly [K in keyof T]: ScalarValue }
+        ? T
+        : never;
+
 // ============================================================================
 // Reactive Column References & Writable Sources
 // ============================================================================
 
 declare const __leviaReactive: unique symbol;
 
-/**
- * 只读响应式列引用（类似指向某张 Archetype 表某列的编译期指针）：
- * - 直接读取得到本轮已提交的当前值（可参与运算，无需 .value）
- * - 可作为 useEffect 依赖，并由 useMemo 自动追踪
- */
-export type Reactive<T extends ScalarValue> = T & {
+type ReactiveScalar<T extends ScalarValue> = T & {
   readonly [__leviaReactive]: T;
 };
 
 /**
+ * 只读响应式列引用（类似指向某张 Archetype 表某列或一组记录列的编译期指针）：
+ * - 标量类型直接读取得到本轮已提交的当前值（可参与运算，无需 .value）
+ * - 1 层记录类型的每个字段均为只读 Reactive<T[K]>，整体也可作为 useEffect 依赖
+ * - 可作为 useEffect 依赖，并由 useMemo 自动追踪
+ */
+export type Reactive<T extends StateValue> = [T] extends [ScalarValue]
+  ? ReactiveScalar<T>
+  : {
+      readonly [K in keyof T]: T[K] extends ScalarValue
+        ? ReactiveScalar<T[K]>
+        : never;
+    } & {
+      readonly [__leviaReactive]: T;
+    };
+
+/**
  * 状态写入函数（useState<T> 返回元组的第二项）：
- * - `setValue(next)` 将值暂存到下一轮提交（直接覆盖）
+ * - `setValue(next)` 将值暂存到下一轮提交（全量替换，不支持局部 patch）
  * - `setValue((staged) => ...)` 基于当前最新暂存值做增量更新
  * - 直接调用或跨组件 / Context 透传时零闭包展开；逃逸给外部 API 时按需每行缓存一次并保持 `===` 引用稳定
  */
-export type StateSetter<T extends ScalarValue> = (
+export type StateSetter<T extends StateValue> = (
   next: T | ((staged: T) => T),
 ) => void;
 
-export type AnyReactive =
-  | Reactive<boolean>
-  | Reactive<number>
-  | Reactive<bigint>
-  | Reactive<string>;
+export type AnyReactive = {
+  readonly [__leviaReactive]: unknown;
+};
 
 type Dependencies = readonly [AnyReactive, ...AnyReactive[]];
 
@@ -86,10 +115,10 @@ export interface ListController<T extends ListItemConstraint>
 }
 
 /**
- * 编译期原语：声明本地定宽状态列，返回 [当前已提交值, 写入函数]。
+ * 编译期原语：声明本地定宽状态列（标量或 1 层扁平记录对象），返回 [当前已提交值, 写入函数]。
  */
-export function useState<T extends ScalarValue>(
-  _initialValue: T,
+export function useState<T extends StateValue>(
+  _initialValue: ValidStateValue<T>,
 ): [Reactive<T>, StateSetter<T>] {
   throw new Error(
     "[Levia] useState<T>() is a compile-time primitive and must be compiled by @levia/compiler.",
@@ -97,9 +126,11 @@ export function useState<T extends ScalarValue>(
 }
 
 /**
- * 编译期原语：声明纯派生值，编译器沿符号绑定和调用链静态收集依赖。
+ * 编译期原语：声明纯派生值（标量或 1 层扁平记录对象），编译器沿符号绑定和调用链静态收集依赖。
  */
-export function useMemo<T extends ScalarValue>(_fn: () => T): Reactive<T> {
+export function useMemo<T extends StateValue>(
+  _fn: () => ValidStateValue<T>,
+): Reactive<T> {
   throw new Error(
     "[Levia] useMemo<T>() is a compile-time primitive and must be compiled by @levia/compiler.",
   );
