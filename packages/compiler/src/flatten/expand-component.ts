@@ -1,4 +1,7 @@
 import type { AtomicType } from "levia-js";
+import { analyze, type Scope } from "periscopic";
+import isReference from "is-reference";
+import { walk } from "estree-walker";
 import { findMemberCall, parseSnippetWithOxc } from "../ast.js";
 import { b, cloneAst, parseJsStmts, type AstNode } from "../ast-builder.js";
 import type {
@@ -36,6 +39,111 @@ import {
   resolveProviderChain,
 } from "./props-and-context.js";
 import { expandLoopBody } from "./expand-loop.js";
+
+function collectPatternBindingIds(
+  pattern: any,
+  bindingSet: ReadonlySet<string>,
+  outIds: any[],
+  shorthandProps: any[],
+): void {
+  if (!pattern) return;
+  switch (pattern.type) {
+    case "Identifier":
+      if (bindingSet.has(pattern.name)) outIds.push(pattern);
+      return;
+    case "ObjectPattern":
+      for (const prop of pattern.properties ?? []) {
+        if (prop.type === "RestElement") {
+          collectPatternBindingIds(prop.argument, bindingSet, outIds, shorthandProps);
+        } else if (prop.type === "Property") {
+          if (
+            prop.shorthand &&
+            prop.value?.type === "Identifier" &&
+            bindingSet.has(prop.value.name)
+          ) {
+            shorthandProps.push(prop);
+          }
+          collectPatternBindingIds(prop.value, bindingSet, outIds, shorthandProps);
+        }
+      }
+      return;
+    case "ArrayPattern":
+      for (const elem of pattern.elements ?? []) {
+        if (elem) collectPatternBindingIds(elem, bindingSet, outIds, shorthandProps);
+      }
+      return;
+    case "RestElement":
+      collectPatternBindingIds(pattern.argument, bindingSet, outIds, shorthandProps);
+      return;
+    case "AssignmentPattern":
+      collectPatternBindingIds(pattern.left, bindingSet, outIds, shorthandProps);
+      return;
+  }
+}
+
+function renameTopLevelBindings(
+  stmts: AstNode[],
+  bindings: readonly string[],
+  prefix: string,
+): AstNode[] {
+  if (!prefix || bindings.length === 0) return stmts;
+  const bindingSet = new Set(bindings);
+  const program: AstNode = { type: "Program", body: stmts, sourceType: "module" };
+  const analyzed = analyze(program as any);
+  const scopeMap = analyzed.map;
+  const rootScope = analyzed.scope;
+
+  const idsToRename = new Set<any>();
+  const shorthandProps: any[] = [];
+
+  for (const stmt of stmts) {
+    if (stmt.type === "VariableDeclaration") {
+      for (const decl of stmt.declarations ?? []) {
+        const declIds: any[] = [];
+        collectPatternBindingIds(decl.id, bindingSet, declIds, shorthandProps);
+        for (const id of declIds) idsToRename.add(id);
+      }
+    } else if (
+      (stmt.type === "FunctionDeclaration" || stmt.type === "ClassDeclaration") &&
+      stmt.id?.type === "Identifier" &&
+      bindingSet.has(stmt.id.name)
+    ) {
+      idsToRename.add(stmt.id);
+    }
+  }
+
+  let currentScope: Scope = rootScope;
+  walk(program as any, {
+    enter(node: any, parent: any) {
+      const nextScope = scopeMap.get(node);
+      if (nextScope) currentScope = nextScope;
+      if (
+        node.type === "Identifier" &&
+        bindingSet.has(node.name) &&
+        isReference(node, parent) &&
+        currentScope.find_owner(node.name) === rootScope
+      ) {
+        idsToRename.add(node);
+        if (parent?.type === "Property" && parent.shorthand && parent.value === node) {
+          shorthandProps.push(parent);
+        }
+      }
+    },
+    leave(node: any) {
+      if (scopeMap.get(node)) {
+        currentScope = currentScope.parent ?? rootScope;
+      }
+    },
+  });
+
+  for (const prop of shorthandProps) {
+    prop.shorthand = false;
+  }
+  for (const id of idsToRename) {
+    id.name = `${prefix}${id.name}`;
+  }
+  return stmts;
+}
 
 export function expandComponent(
   ctx: FlattenContext,
@@ -322,8 +430,17 @@ export function expandComponent(
         idVar: "__id",
         nextPolicy: "init",
         directMountLocals,
+        localJsPrefix: prefix,
       });
-      addInitLine(initialSeg, guard, res.code);
+      if (prefix && step.bindings.length > 0) {
+        addInitStmt(
+          initialSeg,
+          guard,
+          ...renameTopLevelBindings(parseJsStmts(res.code), step.bindings, prefix),
+        );
+      } else {
+        addInitLine(initialSeg, guard, res.code);
+      }
       for (const b of step.bindings) {
         directMountLocals.add(b);
       }
@@ -339,6 +456,7 @@ export function expandComponent(
           idVar: "__id",
           nextPolicy: "init",
           directMountLocals,
+          localJsPrefix: prefix,
         });
         initArg = res.code;
       }
@@ -357,6 +475,7 @@ export function expandComponent(
         idVar: "__id",
         nextPolicy: "init",
         directMountLocals,
+        localJsPrefix: prefix,
         ...(a.initAst ? { sourceAst: a.initAst } : {}),
       });
       const coercedAst = coerceExprAst(a.type, cloneAst(res.ast));
@@ -415,6 +534,7 @@ export function expandComponent(
               idVar: "__id",
               nextPolicy: "init",
               directMountLocals,
+              localJsPrefix: prefix,
             });
             const coerced = coerceExpr(f.type, fRes.code);
             addInitLine(
@@ -432,6 +552,7 @@ export function expandComponent(
           idVar: "__id",
           nextPolicy: "init",
           directMountLocals,
+          localJsPrefix: prefix,
         });
         const fieldInits = recMeta.fields
           .map((f) => {
@@ -536,6 +657,7 @@ export function expandComponent(
                 nextPolicy: "readonly",
                 nextPolicyContext: "useMemo",
                 directMountLocals,
+                localJsPrefix: prefix,
                 ...(m.exprAst ? { sourceAst: valNode } : {}),
               });
               for (const d of fSys.deps) {
@@ -577,6 +699,7 @@ export function expandComponent(
             nextPolicy: "readonly",
             nextPolicyContext: "useMemo",
             directMountLocals,
+            localJsPrefix: prefix,
             debugLocals: ctx.debugLocals,
             ...(m.exprAst ? { sourceAst: m.exprAst } : {}),
           });
@@ -686,6 +809,7 @@ export function expandComponent(
         nextPolicy: "readonly",
         nextPolicyContext: "useMemo",
         directMountLocals,
+        localJsPrefix: prefix,
         debugLocals: ctx.debugLocals,
         ...(m.exprAst ? { sourceAst: m.exprAst } : {}),
       });
@@ -897,6 +1021,7 @@ export function expandComponent(
         idVar: "__id",
         nextPolicy: "callback",
         directMountLocals,
+        localJsPrefix: prefix,
         wrapEarlyReturn: true,
         debugLocals: ctx.debugLocals,
         ...(eff.bodyAst ? { sourceAst: eff.bodyAst } : {}),
@@ -928,6 +1053,7 @@ export function expandComponent(
         nextPolicyContext: "useResource create",
         forbidMutableLocalsContext: "useResource()",
         directMountLocals,
+        localJsPrefix: prefix,
       });
 
       const disposeTrace = traceCallChain(
@@ -1063,6 +1189,7 @@ export function expandComponent(
         nextPolicy: "readonly",
         nextPolicyContext: "template condition",
         directMountLocals,
+        localJsPrefix: prefix,
         ...(br.testAst ? { sourceAst: br.testAst } : {}),
       });
       for (const d of sysRes.deps) tables[d.tableIdx].subscribed.add(d.colName);
@@ -1106,6 +1233,7 @@ export function expandComponent(
           nextPolicyContext: isEvent ? "event handler" : "template binding",
           branchGuard: hGuard,
           directMountLocals,
+          localJsPrefix: prefix,
           ...(isEvent && ctx.debugLocals ? { debugLocals: true } : {}),
           ...(p.exprAst ? { sourceAst: p.exprAst } : {}),
         });
@@ -1285,9 +1413,10 @@ export function expandComponent(
   const staticFlushLines: string[] = [];
   for (const [localName, info] of localStatics) {
     if (table.staticCols.has(info.colName)) {
+      const jsName = `${prefix}${localName}`;
       const initVal = info.mutable
-        ? `{ get value(){return ${localName};}, set value(__v){${localName}=__v;} }`
-        : localName;
+        ? `{ get value(){return ${jsName};}, set value(__v){${jsName}=__v;} }`
+        : jsName;
       staticFlushLines.push(
         `${table.archVar}.cols.${info.colName}[__r] = ${initVal};`,
       );

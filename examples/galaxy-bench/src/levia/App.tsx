@@ -120,14 +120,14 @@ function Layer6(props: Props) {
   }, [tick]);
   const value = useMemo<number>(() => props.value + local);
   const { view } = useContext(DrawContext);
-  const star = useResource(
-    () => nextOrbit(),
-    () => {},
-  );
-  const angle = useMemo<number>(() => star.phase + value * star.speed);
-  const x = useMemo<number>(() => Math.cos(angle) * star.radius);
-  const y = useMemo<number>(() => Math.sin(angle) * star.radius);
+  const orbit: { current: ReturnType<typeof nextOrbit> | null } = {
+    current: null,
+  };
   useEffect(() => {
+    const star = (orbit.current ??= nextOrbit());
+    const angle = star.phase + value * star.speed;
+    const x = Math.cos(angle) * star.radius;
+    const y = Math.sin(angle) * star.radius;
     view.draw(star, x, y, value);
   }, [value]);
   return <></>;

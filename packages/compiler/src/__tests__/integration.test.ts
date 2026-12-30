@@ -87,4 +87,46 @@ describe("Levia Integration: TSX <If> 0..1 Flattening & 4-Phase Execution", () =
     runtime.flush();
     expect(mod.Actor_Table.cols.host1[0].props.hp).toBe(35);
   });
+
+  it("isolates local const objects across multiple sibling child instances", () => {
+    const mod = loadSource(`
+      import { useState, useEffect, type Reactive, type i32 } from "levia-js";
+
+      function Leaf(props: { value: Reactive<i32>; nextId: () => number; log: Array<[number, number]> }) {
+        const orbit: { current: number | null } = { current: null };
+        useEffect(() => {
+          const id = (orbit.current ??= props.nextId());
+          props.log.push([id, props.value]);
+        }, [props.value]);
+        return <></>;
+      }
+
+      export function App(props: { nextId: () => number; log: Array<[number, number]> }) {
+        const [tick, setTick] = useState<i32>(0);
+        return (
+          <>
+            <host kind="root" onTick={() => setTick(tick + 1)} />
+            <Leaf value={tick} nextId={props.nextId} log={props.log} />
+            <Leaf value={tick} nextId={props.nextId} log={props.log} />
+          </>
+        );
+      }
+    `);
+
+    let seq = 1;
+    const log: Array<[number, number]> = [];
+    const root = mod.App({ nextId: () => seq++, log });
+    expect(log).toEqual([
+      [1, 0],
+      [2, 0],
+    ]);
+
+    log.length = 0;
+    root.props.onTick();
+    runtime.flush();
+    expect(log).toEqual([
+      [1, 1],
+      [2, 1],
+    ]);
+  });
 });

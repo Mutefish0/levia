@@ -1,6 +1,6 @@
 {
   "name": "@levia/compiler",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Whole-program TSX-to-columnar compiler with pluggable zero-overhead renderer backends for Levia.",
   "license": "MIT",
   "homepage": "https://github.com/Mutefish0/levia#readme",
