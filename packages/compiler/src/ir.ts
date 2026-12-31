@@ -182,6 +182,7 @@ export interface ForLoopIR {
   records?: RecordDeclIR[];
   memos: MemoDeclIR[];
   effects: EffectDeclIR[];
+  lists?: ListDeclIR[];
   hosts: HostNodeIR[];
   children?: ChildComponentIR[];
   providers?: ContextProviderIR[];

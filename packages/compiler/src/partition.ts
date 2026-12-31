@@ -1,4 +1,9 @@
 import type { AtomicType } from "levia-js";
+import { analyze, type Scope } from "periscopic";
+import isReference from "is-reference";
+import { walk } from "estree-walker";
+import { parseSnippetWithOxc } from "./ast.js";
+import { b, printExpr } from "./ast-builder.js";
 import type {
   ChildComponentIR,
   ChildPropIR,
@@ -543,6 +548,32 @@ export function partitionProgram(
   let synthCompSeq = 0;
   const treeCompName = new Map<number, string>();
 
+  function inferLiteralExprType(expr: string): AtomicType | null {
+    let ast: any;
+    try {
+      ast = parseSnippetWithOxc(expr, "expr").ast;
+    } catch {
+      return null;
+    }
+    if (!ast) return null;
+    if (ast.type === "TemplateLiteral") return "string";
+    if (ast.type === "Literal") {
+      if (typeof ast.value === "string") return "string";
+      if (typeof ast.value === "boolean") return "bool";
+      if (typeof ast.value === "number") return "f64";
+      return null;
+    }
+    if (
+      ast.type === "UnaryExpression" &&
+      (ast.operator === "-" || ast.operator === "+") &&
+      ast.argument?.type === "Literal" &&
+      typeof ast.argument.value === "number"
+    ) {
+      return "f64";
+    }
+    return null;
+  }
+
   function inferStaticPropType(
     childComp: ComponentIR,
     propName: string,
@@ -550,11 +581,27 @@ export function partitionProgram(
   ): AtomicType {
     const pt = childComp.propTypes?.[propName];
     if (pt?.scalarType) return pt.scalarType;
-    // Infer from literal expressions if available
-    if (exprs.every((e) => /^["'`]/.test(e.trim()))) return "string";
-    if (exprs.every((e) => e.trim() === "true" || e.trim() === "false")) return "bool";
-    if (exprs.every((e) => /^-?\d+(\.\d+)?$/.test(e.trim()))) return "f64";
+    const inferred = exprs.map(inferLiteralExprType);
+    if (inferred.length > 0 && inferred[0] !== null && inferred.every((t) => t === inferred[0])) {
+      return inferred[0];
+    }
     return "string";
+  }
+
+  function buildSyntheticListItemsExpr(
+    children: FiberNode[],
+    capturedProps: ReadonlySet<string>,
+  ): string {
+    const itemNodes = children.map((c) => {
+      if (capturedProps.size === 0) return b.obj([]);
+      const props: Array<[string, any]> = [];
+      for (const propName of capturedProps) {
+        const val = c.childIR!.props.find((cp) => cp.propName === propName)!.expr;
+        props.push([propName, parseSnippetWithOxc(val, "expr").ast]);
+      }
+      return b.obj(props);
+    });
+    return printExpr(b.arr(itemNodes));
   }
 
   /**
@@ -652,19 +699,11 @@ export function partitionProgram(
 
       const listIdx = lists.length;
       const listName = `__part_${listIdx}`;
-      const itemExprs = ref.children.map((c) => {
-        if (differingProps.size === 0) return "{}";
-        const pairs = [...differingProps].map((propName) => {
-          const val = c.childIR!.props.find((cp) => cp.propName === propName)!.expr;
-          return `${propName}: ${val}`;
-        });
-        return `{ ${pairs.join(", ")} }`;
-      });
 
       lists.push({
         name: listName,
         fields,
-        initialItemsExpr: `[${itemExprs.join(", ")}]`,
+        initialItemsExpr: buildSyntheticListItemsExpr(ref.children, differingProps),
       });
       init.push({ kind: "list", index: listIdx });
 
@@ -731,11 +770,47 @@ export function partitionProgram(
     return outName;
   }
 
+  function exprReferencesIdent(expr: string, ident?: string): boolean {
+    if (!ident) return false;
+    const { ast } = parseSnippetWithOxc(expr, "expr");
+    const analyzed = analyze(ast);
+    const scopeMap = analyzed.map;
+    let currentScope: Scope = analyzed.scope;
+    let found = false;
+    walk(ast, {
+      enter(node: any, parent: any) {
+        if (found) {
+          this.skip();
+          return;
+        }
+        const nextScope = scopeMap.get(node);
+        if (nextScope) currentScope = nextScope;
+        if (
+          node.type === "Identifier" &&
+          node.name === ident &&
+          isReference(node, parent) &&
+          currentScope.find_owner(ident) === null
+        ) {
+          found = true;
+          this.skip();
+        }
+      },
+      leave(node: any) {
+        if (scopeMap.get(node)) {
+          currentScope = currentScope.parent ?? analyzed.scope;
+        }
+      },
+    });
+    return found;
+  }
+
   function materializeForLoop(forFiber: FiberNode): ForLoopIR {
     const orig = forFiber.loopIR!;
-    let modified = false;
+    const extractions = refsByParentFiber.get(forFiber.id) ?? [];
+    let modified = extractions.length > 0;
     const rewrittenChildren = [...(orig.children ?? [])];
     const rewrittenLoops = [...(orig.loops ?? [])];
+    const lists: ListDeclIR[] = [...(orig.lists ?? [])];
 
     for (const ch of forFiber.children) {
       if (ch.kind === "component") {
@@ -760,10 +835,128 @@ export function partitionProgram(
     }
 
     if (!modified) return orig;
+
+    if (extractions.length === 0) {
+      return {
+        ...orig,
+        children: rewrittenChildren,
+        loops: rewrittenLoops,
+      };
+    }
+
+    const baseOrder: TemplateOrderItemIR[] = orig.templateOrder
+      ? [...orig.templateOrder]
+      : [
+          ...(orig.branches ?? []).map((_, index) => ({ kind: "if" as const, index })),
+          ...orig.hosts.map((_, index) => ({ kind: "host" as const, index })),
+          ...rewrittenChildren.map((_, index) => ({ kind: "child" as const, index })),
+          ...rewrittenLoops.map((_, index) => ({ kind: "for" as const, index })),
+        ];
+
+    const replaceAtOrder = new Map<number, { loopIdx: number }>();
+    const skipOrders = new Set<number>();
+
+    for (const ref of extractions) {
+      const targetTree = extractedTreeById.get(ref.targetTreeId)!;
+      let targetCompName = treeCompName.get(ref.targetTreeId);
+      if (!targetCompName) {
+        targetCompName = materializeComponent(targetTree.root, false);
+        treeCompName.set(ref.targetTreeId, targetCompName);
+      }
+
+      const first = ref.children[0];
+      const firstIR = first.childIR!;
+      const targetComp = newComponents.get(targetCompName)!;
+
+      // Capture props that differ across a shared group OR reference the enclosing <List>'s item/index
+      const fields: Array<{ name: string; type: AtomicType }> = [];
+      const capturedProps = new Set<string>();
+      for (const p of firstIR.props) {
+        if (p.isEvent) continue;
+        const pType = targetComp.propTypes?.[p.propName];
+        if (pType?.kind === "reactive") continue;
+        const exprs = ref.children.map(
+          (c) => c.childIR!.props.find((cp) => cp.propName === p.propName)!.expr,
+        );
+        const differs = ref.kind === "share" && ref.children.length > 1 && exprs.some((e) => e !== exprs[0]);
+        const usesLoopVar = exprs.some(
+          (e) =>
+            exprReferencesIdent(e, orig.itemName) ||
+            exprReferencesIdent(e, orig.indexName),
+        );
+        if (differs || usesLoopVar) {
+          capturedProps.add(p.propName);
+          fields.push({
+            name: p.propName,
+            type: inferStaticPropType(targetComp, p.propName, exprs),
+          });
+        }
+      }
+
+      const listIdx = lists.length;
+      const listName = `__part_${listIdx}`;
+
+      lists.push({
+        name: listName,
+        fields,
+        initialItemsExpr: buildSyntheticListItemsExpr(ref.children, capturedProps),
+      });
+
+      const rewrittenTemplateChild: ChildComponentIR = {
+        id: firstIR.id,
+        componentName: targetCompName,
+        props: firstIR.props.map((p) =>
+          capturedProps.has(p.propName)
+            ? { ...p, expr: `__ref.${p.propName}` }
+            : p,
+        ),
+      };
+
+      const loopIdx = rewrittenLoops.length;
+      rewrittenLoops.push({
+        id: `Part${loopIdx}`,
+        itemName: "__ref",
+        iterableExpr: listName,
+        guard: firstIR.guard,
+        parentHostId: firstIR.parentHostId,
+        providerId: firstIR.providerId,
+        partitionMeta: {
+          kind: ref.kind,
+          componentName: targetComp.origName ?? targetComp.name,
+          ...(targetComp.sourceFile ? { sourceFile: targetComp.sourceFile } : {}),
+          refCount: ref.children.length,
+        },
+        atomics: [],
+        memos: [],
+        effects: [],
+        hosts: [],
+        children: [rewrittenTemplateChild],
+        templateOrder: [{ kind: "child", index: 0 }],
+      });
+
+      replaceAtOrder.set(first.templateOrderIdx!, { loopIdx });
+      for (let k = 1; k < ref.children.length; k++) {
+        skipOrders.add(ref.children[k].templateOrderIdx!);
+      }
+    }
+
+    const nextOrder: TemplateOrderItemIR[] = [];
+    for (let ordIdx = 0; ordIdx < baseOrder.length; ordIdx++) {
+      if (skipOrders.has(ordIdx)) continue;
+      const rep = replaceAtOrder.get(ordIdx);
+      if (rep) {
+        nextOrder.push({ kind: "for", index: rep.loopIdx });
+      } else {
+        nextOrder.push(baseOrder[ordIdx]);
+      }
+    }
+
     return {
       ...orig,
+      lists,
       children: rewrittenChildren,
       loops: rewrittenLoops,
+      templateOrder: nextOrder,
     };
   }
 

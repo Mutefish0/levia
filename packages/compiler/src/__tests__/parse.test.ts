@@ -72,6 +72,7 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
     expect(ir.propTypes?.initial).toEqual({
       name: "initial",
       kind: "plain",
+      scalarType: "i32",
     });
     expect(ir.atomics).toMatchObject([
       { name: "count", setterName: "setCount", type: "i32", initExpr: "props.start" },

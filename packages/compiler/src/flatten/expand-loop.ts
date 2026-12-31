@@ -1,4 +1,5 @@
 import type { AtomicType } from "levia-js";
+import { b, cloneAst } from "../ast-builder.js";
 import type { ForLoopIR, HostGuardIR } from "../ir.js";
 import type { buildCallGraph } from "../call-graph.js";
 import type {
@@ -10,6 +11,7 @@ import type {
   TableSpec,
 } from "../plan.js";
 import {
+  addInitStmt,
   getInitBucket,
   type FlattenContext,
   type InstanceScope,
@@ -36,8 +38,15 @@ export function expandLoopBody(
   pendingLoopsOut: PendingLoopExpansion[],
   activeContexts: ReadonlyMap<string, Map<string, PropBinding>>,
 ): void {
-  const { compMap, tables } = ctx;
+  const { compMap, tables, createTable, createSegment } = ctx;
   const loopChildNameCounts = new Map<string, number>();
+  const loopListNameCounts = new Map<string, number>();
+  const loopLocalLists = new Map(parentScope.localLists);
+  for (const l of loop.lists ?? []) {
+    const colName = `__list_${l.name}`;
+    childTable.lists.set(colName, { colName, decl: l });
+    loopLocalLists.set(l.name, { tableIdx: childTable.index, colName, decl: l });
+  }
   // Build a synthetic scope for expressions written directly in the <For> JSX body
   const loopScope: InstanceScope = {
     table: childTable,
@@ -55,7 +64,7 @@ export function expandLoopBody(
     localRecords: parentScope.localRecords,
     localSetters: parentScope.localSetters,
     localRecordSetters: parentScope.localRecordSetters,
-    localLists: parentScope.localLists,
+    localLists: loopLocalLists,
     localResources: parentScope.localResources,
     localStatics: parentScope.localStatics,
     loopItem: {
@@ -64,6 +73,39 @@ export function expandLoopBody(
       fields: fieldMap,
     },
   };
+
+  for (const l of loop.lists ?? []) {
+    const colName = `__list_${l.name}`;
+    const fieldsAst = b.arr(
+      l.fields.map((f) =>
+        b.obj([
+          ["name", b.lit(f.name)],
+          ["type", b.lit(f.type)],
+        ]),
+      ),
+    );
+    let initArgAst = b.id("undefined");
+    if (l.initialItemsExpr !== undefined) {
+      const res = rewriteInScope(ctx, l.initialItemsExpr, "expr", loopScope, {
+        mode: "mount",
+        rowVar: "__r",
+        idVar: "__id",
+        nextPolicy: "init",
+      });
+      initArgAst = cloneAst(res.ast);
+    }
+    addInitStmt(
+      childSeg,
+      undefined,
+      b.exprStmt(
+        b.assign(
+          b.idx(b.memberChain(childTable.archVar, "cols", colName), "__r"),
+          b.call("createList", [fieldsAst, initArgAst]),
+        ),
+      ),
+    );
+    childSeg.initializedLists.add(colName);
+  }
 
   const branchIdMap = new Map<string, string>();
   function remapGuard(g?: HostGuardIR): HostGuardIR | undefined {
@@ -239,6 +281,86 @@ export function expandLoopBody(
         ch.parentHostId,
         childStablePath,
       );
+    } else if (item.kind === "for") {
+      const nestedLoop = loop.loops![item.index];
+      const listInfo = loopLocalLists.get(nestedLoop.iterableExpr.trim());
+      if (!listInfo) {
+        throw new Error(
+          `[Levia] <List of={${nestedLoop.iterableExpr}}> must iterate over a useList() handle.`,
+        );
+      }
+      const nestedGuard = remapGuard(nestedLoop.guard);
+      let nestedStableKey: string;
+      let nestedOwnerComponent: string;
+      let nestedSourceFile: string | undefined;
+      if (nestedLoop.partitionMeta) {
+        const partCompName = nestedLoop.partitionMeta.componentName;
+        const partOcc = loopChildNameCounts.get(partCompName) ?? 0;
+        loopChildNameCounts.set(partCompName, partOcc + 1);
+        nestedStableKey = `${childTable.stableKey}/${partCompName}#${partOcc}`;
+        nestedOwnerComponent = partCompName;
+        nestedSourceFile = nestedLoop.partitionMeta.sourceFile;
+      } else {
+        const listKey = nestedLoop.iterableExpr.trim();
+        const listOcc = loopListNameCounts.get(listKey) ?? 0;
+        loopListNameCounts.set(listKey, listOcc + 1);
+        nestedStableKey = `${childTable.stableKey}/List(${listKey})#${listOcc}`;
+        nestedOwnerComponent = childTable.ownerComponent;
+        nestedSourceFile = childTable.sourceFile;
+      }
+
+      const nestedTable = createTable({
+        name: `${childTable.name}_${nestedLoop.id}`,
+        stableKey: nestedStableKey,
+        ownerComponent: nestedOwnerComponent,
+        ...(nestedSourceFile ? { sourceFile: nestedSourceFile } : {}),
+        isLoop: true,
+        parentTableIdx: childTable.index,
+        listColName: listInfo.colName,
+        listOwnerTableIdx: listInfo.tableIdx,
+        loopGuard: nestedGuard,
+        parentHostCol: nestedLoop.parentHostId,
+        itemFields: listInfo.decl.fields,
+        ...(nestedLoop.indexName ? { hasListIndex: true } : {}),
+      });
+      const nestedSeg = createSegment(nestedTable, "loop");
+      const nestedFieldMap = new Map<string, AtomicType>();
+      for (const f of listInfo.decl.fields) nestedFieldMap.set(f.name, f.type);
+
+      const nestedContexts = resolveProviderChain(
+        ctx,
+        nestedLoop.providerId,
+        loop.providers,
+        activeContexts,
+        loopScope,
+        parentCallGraph,
+        parentReactiveNames,
+        parentListNames,
+        {
+          table: childTable,
+          seg: curSeg,
+          guard: nestedGuard,
+          childPrefix: `${nestedLoop.id}_`,
+          insertAt: getInitBucket(curSeg, nestedGuard).length,
+        },
+      );
+
+      expandLoopBody(
+        ctx,
+        nestedLoop,
+        nestedTable,
+        nestedSeg,
+        loopScope,
+        nestedFieldMap,
+        parentCallGraph,
+        parentReactiveNames,
+        parentListNames,
+        ancestors,
+        pendingLoopsOut,
+        nestedContexts,
+      );
+
+      curSeg = createSegment(childTable, `after_${nestedLoop.id}`);
     }
   }
 }

@@ -287,4 +287,76 @@ describe("Progressive Fiber-Tree Partitioning & Pluggable Heuristics", () => {
     mod.App_unmount(0);
     runtime.flush();
   });
+
+  it("materializes extracted/shared direct child components inside <List> into their own table", () => {
+    const src = `
+      import { useState, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+
+      function ListCard(props: { label: i32; tick: Reactive<i32>; onLog: (label: number, v: number) => void }) {
+        const [a, setA] = useState<i32>(props.label);
+        const [b, setB] = useState<i32>(1);
+        const total = useMemo<i32>(() => a + b + props.tick);
+        useEffect(() => {
+          props.onLog(props.label, total);
+        }, [total]);
+        return <host total={total} />;
+      }
+
+      export function App(props: { onLog: (label: number, v: number) => void }) {
+        const [tick, setTick] = useState<i32>(0);
+        const items = useList<{ label: i32 }>([{ label: 10 }, { label: 20 }]);
+        return (
+          <host
+            onTick={() => { setTick(tick + 1); }}
+            onAdd={(label: number) => { items.add({ label }); }}
+          >
+            <List of={items}>
+              {(item) => (
+                <ListCard label={item.label} tick={tick} onLog={props.onLog} />
+              )}
+            </List>
+          </host>
+        );
+      }
+    `;
+
+    // Force extraction of ListCard directly inside <List>
+    const res = compile(src, "ListDirectChildPartition.tsx", {
+      partitionHeuristic: createDefaultPartitionHeuristic({
+        maxCols: 2,
+        fragmentCols: 0,
+      }),
+    });
+
+    // Must create 3 tables: App_Table, List(items) table, and extracted ListCard table
+    expect(res.code.match(/createTable\(/g)?.length).toBe(3);
+    expect(res.tableManifest?.map((t) => t.stableTableKey)).toEqual([
+      "App",
+      "App/List(items)#0",
+      "App/List(items)#0/ListCard#0",
+    ]);
+
+    const seen = new Map<number, number>();
+    const mod = loadCompiled(res.code);
+    const host = mod.App({ onLog: (label: number, v: number) => seen.set(label, v) });
+    runtime.flush();
+    expect(seen.get(10)).toBe(11);
+    expect(seen.get(20)).toBe(21);
+
+    // Reactive update from App reaches extracted ListCard inside <List>
+    seen.clear();
+    host.props.onTick();
+    runtime.flush();
+    expect(seen.get(10)).toBe(12);
+    expect(seen.get(20)).toBe(22);
+
+    // Dynamic list add creates new ListCard row in extracted table
+    seen.clear();
+    host.props.onAdd(30);
+    runtime.flush();
+    expect(seen.get(30)).toBe(32);
+
+    mod.App_unmount(0);
+    runtime.flush();
+  });
 });

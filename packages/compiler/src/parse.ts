@@ -748,7 +748,12 @@ function inspectPropsType(
         };
       }
     } else {
-      info[propName] = { name: propName, kind: "plain" };
+      const resolvedPlain = resolveAtomicTypeNode(propType);
+      info[propName] = {
+        name: propName,
+        kind: "plain",
+        ...(resolvedPlain ? { scalarType: resolvedPlain } : {}),
+      };
     }
   }
 
