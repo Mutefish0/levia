@@ -41,6 +41,9 @@ export interface RecordSetterInitHook {
 
 export interface CreateTableOptions {
   name: string;
+  stableKey: string;
+  ownerComponent: string;
+  sourceFile?: string;
   isLoop: boolean;
   parentTableIdx?: number;
   listColName?: string;
@@ -129,6 +132,12 @@ export function createFlattenContext(
       index: idx,
       name: opts.name,
       archVar: `${opts.name}_Table`,
+      stableKey: opts.stableKey,
+      ownerComponent: opts.ownerComponent,
+      ...(opts.sourceFile ? { sourceFile: opts.sourceFile } : {}),
+      components: [],
+      stableStateCols: [],
+      stableListCols: [],
       isLoop: opts.isLoop,
       parentTableIdx: opts.parentTableIdx,
       listColName: opts.listColName,

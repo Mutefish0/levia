@@ -37,6 +37,7 @@ export function expandLoopBody(
   activeContexts: ReadonlyMap<string, Map<string, PropBinding>>,
 ): void {
   const { compMap, tables } = ctx;
+  const loopChildNameCounts = new Map<string, number>();
   // Build a synthetic scope for expressions written directly in the <For> JSX body
   const loopScope: InstanceScope = {
     table: childTable,
@@ -165,6 +166,15 @@ export function expandLoopBody(
       }
       const chGuard = remapGuard(ch.guard);
       const childPrefix = `c${ctx.nextUid()}_`;
+      const origChildName = childComp.origName ?? childComp.name;
+      let childStablePath: string;
+      if (loop.partitionMeta) {
+        childStablePath = childTable.stableKey;
+      } else {
+        const occ = loopChildNameCounts.get(origChildName) ?? 0;
+        loopChildNameCounts.set(origChildName, occ + 1);
+        childStablePath = `${childTable.stableKey}/${origChildName}#${occ}`;
+      }
       const childBindings = new Map<string, PropBinding>();
       const childInitInsertAt = getInitBucket(curSeg, chGuard).length;
       for (const p of ch.props) {
@@ -227,6 +237,7 @@ export function expandLoopBody(
           fields: fieldMap,
         },
         ch.parentHostId,
+        childStablePath,
       );
     }
   }

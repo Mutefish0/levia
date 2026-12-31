@@ -4,6 +4,7 @@ import { walk } from "estree-walker";
 import { parseSync } from "oxc-parser";
 
 export interface SourceLoc {
+  source?: string;
   start: { line: number; column: number };
   end: { line: number; column: number };
 }
@@ -20,8 +21,10 @@ export interface AstNode {
 
 export class LineIndex {
   private readonly lineStarts: number[];
+  private readonly sourceFile?: string;
 
-  constructor(source: string) {
+  constructor(source: string, sourceFile?: string) {
+    this.sourceFile = sourceFile;
     const starts = [0];
     for (let i = 0; i < source.length; i++) {
       if (source.charCodeAt(i) === 10 /* \n */) {
@@ -45,6 +48,7 @@ export class LineIndex {
 
   locFor(start: number, end: number): SourceLoc {
     return {
+      ...(this.sourceFile ? { source: this.sourceFile } : {}),
       start: this.positionAt(start),
       end: this.positionAt(end),
     };
@@ -550,20 +554,166 @@ export function parseJsStmts(code: string): AstNode[] {
   return ((res.program as any).body ?? []) as AstNode[];
 }
 
+const VLQ_CHARS =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const SOURCE_LINE_STRIDE = 1_000_000;
+
+function encodeVlq(value: number): string {
+  let vlq = value < 0 ? ((-value) << 1) | 1 : value << 1;
+  let out = "";
+  do {
+    let digit = vlq & 31;
+    vlq >>>= 5;
+    if (vlq > 0) digit |= 32;
+    out += VLQ_CHARS[digit];
+  } while (vlq > 0);
+  return out;
+}
+
+function encodeSourceMapMappings(lines: number[][][]): string {
+  let prevSrcIdx = 0;
+  let prevOrigLine = 0;
+  let prevOrigCol = 0;
+  const encodedLines: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    let prevGenCol = 0;
+    const segs: string[] = [];
+    for (let j = 0; j < line.length; j++) {
+      const seg = line[j];
+      let s = encodeVlq(seg[0] - prevGenCol);
+      prevGenCol = seg[0];
+      if (seg.length >= 4) {
+        s += encodeVlq(seg[1] - prevSrcIdx);
+        prevSrcIdx = seg[1];
+        s += encodeVlq(seg[2] - prevOrigLine);
+        prevOrigLine = seg[2];
+        s += encodeVlq(seg[3] - prevOrigCol);
+        prevOrigCol = seg[3];
+      }
+      segs.push(s);
+    }
+    encodedLines.push(segs.join(","));
+  }
+  return encodedLines.join(";");
+}
+
 export function printAst(
   node: AstNode,
   opts?: {
     sourceMapSource?: string;
     sourceMapContent?: string;
+    sourceMapSources?: Record<string, string>;
   },
 ): { code: string; map: any } {
-  return print(node as any, ts() as any, {
-    indent: "  ",
-    ...(opts?.sourceMapSource ? { sourceMapSource: opts.sourceMapSource } : {}),
-    ...(opts?.sourceMapContent
-      ? { sourceMapContent: opts.sourceMapContent }
-      : {}),
+  const sources: string[] = [];
+  const sourcesContent: Array<string | null> = [];
+  const sourceIndexMap = new Map<string, number>();
+
+  const registerSource = (file: string, content?: string | null): number => {
+    const existing = sourceIndexMap.get(file);
+    if (existing !== undefined) {
+      if (content !== undefined && sourcesContent[existing] === null) {
+        sourcesContent[existing] = content;
+      }
+      return existing;
+    }
+    const idx = sources.length;
+    sourceIndexMap.set(file, idx);
+    sources.push(file);
+    sourcesContent.push(content ?? null);
+    return idx;
+  };
+
+  if (opts?.sourceMapSource) {
+    registerSource(
+      opts.sourceMapSource,
+      opts.sourceMapContent ?? opts.sourceMapSources?.[opts.sourceMapSource] ?? null,
+    );
+  }
+  if (opts?.sourceMapSources) {
+    for (const [file, content] of Object.entries(opts.sourceMapSources)) {
+      registerSource(file, content);
+    }
+  }
+
+  // Fast path: single-file (or no multi-file sources)
+  if (sources.length <= 1) {
+    return print(node as any, ts() as any, {
+      indent: "  ",
+      ...(opts?.sourceMapSource ? { sourceMapSource: opts.sourceMapSource } : {}),
+      ...(opts?.sourceMapContent
+        ? { sourceMapContent: opts.sourceMapContent }
+        : {}),
+    });
+  }
+
+  // Multi-file V3 SourceMap: pack sourceIndex into loc line numbers across esrap,
+  // then unpack into [genCol, sourceIndex, origLine, origCol] and VLQ-encode.
+  const restoreList: Array<{ loc: SourceLoc; startLine: number; endLine: number }> = [];
+  const seenLocs = new Set<SourceLoc>();
+
+  walk(node as any, {
+    enter(cur: any) {
+      const loc: SourceLoc | undefined | null = cur?.loc;
+      if (
+        loc &&
+        !seenLocs.has(loc) &&
+        typeof loc.start?.line === "number" &&
+        typeof loc.end?.line === "number"
+      ) {
+        seenLocs.add(loc);
+        const srcIdx = loc.source ? registerSource(loc.source) : 0;
+        if (srcIdx > 0) {
+          restoreList.push({
+            loc,
+            startLine: loc.start.line,
+            endLine: loc.end.line,
+          });
+          loc.start.line = srcIdx * SOURCE_LINE_STRIDE + loc.start.line;
+          loc.end.line = srcIdx * SOURCE_LINE_STRIDE + loc.end.line;
+        }
+      }
+    },
   });
+
+  let printed: { code: string; map: any };
+  try {
+    printed = print(node as any, ts() as any, {
+      indent: "  ",
+      sourceMapEncodeMappings: false,
+    });
+  } finally {
+    for (let i = 0; i < restoreList.length; i++) {
+      const item = restoreList[i];
+      item.loc.start.line = item.startLine;
+      item.loc.end.line = item.endLine;
+    }
+  }
+
+  const rawMappings: number[][][] = printed.map.mappings;
+  for (let i = 0; i < rawMappings.length; i++) {
+    const line = rawMappings[i];
+    for (let j = 0; j < line.length; j++) {
+      const seg = line[j];
+      if (seg.length >= 4 && seg[2] >= SOURCE_LINE_STRIDE) {
+        const srcIdx = Math.floor(seg[2] / SOURCE_LINE_STRIDE);
+        seg[1] = srcIdx;
+        seg[2] = seg[2] - srcIdx * SOURCE_LINE_STRIDE;
+      }
+    }
+  }
+
+  return {
+    code: printed.code,
+    map: {
+      version: 3,
+      names: [],
+      sources,
+      sourcesContent,
+      mappings: encodeSourceMapMappings(rawMappings),
+    },
+  };
 }
 
 export function printExpr(node: AstNode): string {

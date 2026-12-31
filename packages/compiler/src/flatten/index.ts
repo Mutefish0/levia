@@ -32,7 +32,14 @@ export function flattenProgram(
     components.find((c) => !childNames.has(c.name)) ??
     components[components.length - 1];
 
-  const rootTable = ctx.createTable({ name: rootComp.name, isLoop: false });
+  const rootOrigName = rootComp.origName ?? rootComp.name;
+  const rootTable = ctx.createTable({
+    name: rootComp.name,
+    stableKey: rootOrigName,
+    ownerComponent: rootOrigName,
+    ...(rootComp.sourceFile ? { sourceFile: rootComp.sourceFile } : {}),
+    isLoop: false,
+  });
   const rootSeg0 = ctx.createSegment(rootTable, "0");
   const pendingLoops: PendingLoopExpansion[] = [];
 
@@ -47,6 +54,9 @@ export function flattenProgram(
     new Set(),
     pendingLoops,
     new Map(),
+    undefined,
+    undefined,
+    rootOrigName,
   );
 
   // Splice per-row cached setter initializations ONLY for setters that actually escaped as values

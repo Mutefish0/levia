@@ -138,6 +138,18 @@ export interface TableSpec {
   index: number;
   name: string;
   archVar: string;
+  /** Deterministic tree path key, e.g. "App/Section#0/Badge#0" */
+  stableKey: string;
+  /** Original component name that owns this table */
+  ownerComponent: string;
+  /** Source file of the owning component */
+  sourceFile?: string;
+  /** All components (including inlined ones) residing in this table */
+  components: Array<{ name: string; sourceFile?: string; stablePath: string }>;
+  /** Stable logical state column names (useState scalar + record base names) */
+  stableStateCols: string[];
+  /** Stable logical dynamic list column names (excluding synthetic __part_ lists) */
+  stableListCols: string[];
   isLoop: boolean;
   parentTableIdx?: number;
   listColName?: string;

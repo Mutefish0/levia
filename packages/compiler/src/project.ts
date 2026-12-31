@@ -83,6 +83,7 @@ export function compileProjectFromLoader(
 
   const inlineNonComponentFiles = loader.inlineNonComponentFiles ?? true;
   let entrySource: string | undefined;
+  const sourceMapSources: Record<string, string> = {};
 
   function visitFile(filePath: string): void {
     if (visited.has(filePath)) return;
@@ -90,6 +91,9 @@ export function compileProjectFromLoader(
     dependencies.push(filePath);
 
     const parsed = loadParsed(filePath);
+    if (parsed.source !== undefined) {
+      sourceMapSources[filePath] = parsed.source;
+    }
     if (filePath === entryFile) {
       entrySource = parsed.source;
     }
@@ -167,6 +171,7 @@ export function compileProjectFromLoader(
     contexts: allContexts,
     sourceMapSource: entryFile,
     sourceMapContent: entrySource,
+    sourceMapSources,
     debugLocals: loader.debugLocals,
   });
 

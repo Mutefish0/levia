@@ -49,6 +49,8 @@ export type {
   ParsedModule,
   ProjectLoader,
   ResourceDeclIR,
+  TableManifestComponentEntry,
+  TableManifestEntry,
 } from "./ir.js";
 
 export function checkCompiler(): string {

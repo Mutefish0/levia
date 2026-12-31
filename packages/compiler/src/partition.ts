@@ -686,6 +686,12 @@ export function partitionProgram(
         guard: firstIR.guard,
         parentHostId: firstIR.parentHostId,
         providerId: firstIR.providerId,
+        partitionMeta: {
+          kind: ref.kind,
+          componentName: targetComp.origName ?? targetComp.name,
+          ...(targetComp.sourceFile ? { sourceFile: targetComp.sourceFile } : {}),
+          refCount: ref.children.length,
+        },
         atomics: [],
         memos: [],
         effects: [],
@@ -714,6 +720,7 @@ export function partitionProgram(
     const rewritten: ComponentIR = {
       ...orig,
       name: outName,
+      origName: orig.origName ?? orig.name,
       lists,
       init,
       loops,

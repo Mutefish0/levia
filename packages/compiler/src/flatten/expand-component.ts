@@ -158,6 +158,7 @@ export function expandComponent(
   activeContexts: ReadonlyMap<string, Map<string, PropBinding>>,
   loopItem?: { itemName: string; fields: Map<string, AtomicType> },
   inheritedParentHostCol?: string,
+  stablePath?: string,
 ): SystemSegment {
   const {
     compMap,
@@ -176,6 +177,18 @@ export function expandComponent(
   const nextAncestors = new Set(ancestors);
   nextAncestors.add(comp.name);
 
+  const compOrigName = comp.origName ?? comp.name;
+  const curStablePath = stablePath ?? table.stableKey;
+  table.components.push({
+    name: compOrigName,
+    ...(comp.sourceFile ? { sourceFile: comp.sourceFile } : {}),
+    stablePath: curStablePath,
+  });
+  const relPrefix =
+    curStablePath === table.stableKey
+      ? ""
+      : `${curStablePath.slice(table.stableKey.length + 1)}.`;
+
   const localReactive = new Map<string, ColumnRef>();
   const localRecords = new Map<string, RecordRef>();
   const localSetters = new Map<string, string>();
@@ -185,6 +198,7 @@ export function expandComponent(
   const localStatics = new Map<string, { tableIdx: number; colName: string; mutable: boolean }>();
 
   for (const a of comp.atomics) {
+    table.stableStateCols.push(`${relPrefix}${a.name}`);
     const colName = `${prefix}${a.name}`;
     const bitIdx = table.atomics.size;
     const wordIdx = Math.floor(bitIdx / 30);
@@ -208,6 +222,7 @@ export function expandComponent(
     }
   }
   for (const rec of comp.records ?? []) {
+    table.stableStateCols.push(`${relPrefix}${rec.name}`);
     const recColName = `${prefix}${rec.name}`;
     const fieldRefs: Array<{ fieldName: string; colRef: ColumnRef }> = [];
     const tableFields: Array<{
@@ -301,6 +316,9 @@ export function expandComponent(
     }
   }
   for (const l of comp.lists ?? []) {
+    if (!l.name.startsWith("__part_")) {
+      table.stableListCols.push(`${relPrefix}${l.name}`);
+    }
     const colName = `${prefix}__list_${l.name}`;
     table.lists.set(colName, { colName, decl: l });
     localLists.set(l.name, { tableIdx: table.index, colName, decl: l });
@@ -402,6 +420,7 @@ export function expandComponent(
     }
   }
   for (const rec of comp.records ?? []) {
+    table.stableStateCols.push(`${relPrefix}${rec.name}`);
     const recColName = `${prefix}${rec.name}`;
     if (rec.setterName) {
       recordSetterInitHooks.push({
@@ -1151,6 +1170,8 @@ export function expandComponent(
   // 2. Walk templateOrder: inline static children & <If>, split System on <For>
   let currentSeg = initialSeg;
   const branchIdMap = new Map<string, string>(); // local branchId -> global branchId in table
+  const childNameCounts = new Map<string, number>();
+  const listNameCounts = new Map<string, number>();
 
   function remapGuard(localGuard?: HostGuardIR): HostGuardIR | undefined {
     if (!localGuard) return guard;
@@ -1325,6 +1346,10 @@ export function expandComponent(
       const childParentHostCol = ch.parentHostId
         ? `${prefix}${ch.parentHostId}`
         : inheritedParentHostCol;
+      const origChildName = childComp.origName ?? childComp.name;
+      const childOcc = childNameCounts.get(origChildName) ?? 0;
+      childNameCounts.set(origChildName, childOcc + 1);
+      const childStablePath = `${curStablePath}/${origChildName}#${childOcc}`;
       currentSeg = expandComponent(
         ctx,
         childComp,
@@ -1338,6 +1363,7 @@ export function expandComponent(
         childContexts,
         loopItem,
         childParentHostCol,
+        childStablePath,
       );
     } else if (item.kind === "for") {
       const loop = comp.loops![item.index];
@@ -1351,8 +1377,29 @@ export function expandComponent(
       const loopParentHostCol = loop.parentHostId
         ? `${prefix}${loop.parentHostId}`
         : inheritedParentHostCol;
+      let childStableKey: string;
+      let childOwnerComponent: string;
+      let childSourceFile: string | undefined;
+      if (loop.partitionMeta) {
+        const partCompName = loop.partitionMeta.componentName;
+        const partOcc = childNameCounts.get(partCompName) ?? 0;
+        childNameCounts.set(partCompName, partOcc + 1);
+        childStableKey = `${curStablePath}/${partCompName}#${partOcc}`;
+        childOwnerComponent = partCompName;
+        childSourceFile = loop.partitionMeta.sourceFile;
+      } else {
+        const listKey = loop.iterableExpr.trim();
+        const listOcc = listNameCounts.get(listKey) ?? 0;
+        listNameCounts.set(listKey, listOcc + 1);
+        childStableKey = `${curStablePath}/List(${listKey})#${listOcc}`;
+        childOwnerComponent = compOrigName;
+        childSourceFile = comp.sourceFile;
+      }
       const childTable = createTable({
         name: `${table.name}_${prefix}${loop.id}`,
+        stableKey: childStableKey,
+        ownerComponent: childOwnerComponent,
+        ...(childSourceFile ? { sourceFile: childSourceFile } : {}),
         isLoop: true,
         parentTableIdx: table.index,
         listColName: listInfo.colName,

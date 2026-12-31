@@ -117,6 +117,7 @@ export function emitProgram(
   const { code, map } = emitter.toResult({
     sourceMapSource: options?.sourceMapSource,
     sourceMapContent: options?.sourceMapContent,
+    sourceMapSources: options?.sourceMapSources,
   });
   return { code, map };
 }

@@ -1381,6 +1381,7 @@ function parseComponentFunction(
   fnNode: any,
   types: Map<string, any>,
   moduleContexts: ReadonlyMap<string, ContextDeclIR>,
+  filename?: string,
 ): ComponentIR | null {
   if (!fnNode.id?.name || fnNode.body?.type !== "BlockStatement") return null;
   const stmts: any[] = fnNode.body.body ?? [];
@@ -1420,7 +1421,7 @@ function parseComponentFunction(
     }
   }
 
-  const lineIndex = new LineIndex(source);
+  const lineIndex = new LineIndex(source, filename);
   const locOf = (node: any) =>
     typeof node?.start === "number" && typeof node?.end === "number"
       ? lineIndex.locFor(node.start, node.end)
@@ -1777,6 +1778,7 @@ function parseComponentFunction(
 
   const ir: ComponentIR = {
     name: componentName,
+    ...(filename ? { sourceFile: filename } : {}),
     loc: locOf(fnNode),
     returnLoc: locOf(lastStmt),
     ...(propsParam ? { propsParam } : {}),
@@ -1873,7 +1875,7 @@ export function parseModule(source: string, filename: string): ParsedModule {
   }
 
   const program = parseTsxModule(source, filename);
-  attachSourceLocs(program, new LineIndex(source));
+  attachSourceLocs(program, new LineIndex(source, filename));
   const types = new Map<string, any>();
   const contexts: ContextDeclIR[] = [];
   const moduleContexts = new Map<string, ContextDeclIR>();
@@ -1930,7 +1932,13 @@ export function parseModule(source: string, filename: string): ParsedModule {
         : stmt;
 
     if (decl?.type === "FunctionDeclaration") {
-      const ir = parseComponentFunction(source, decl, types, moduleContexts);
+      const ir = parseComponentFunction(
+        source,
+        decl,
+        types,
+        moduleContexts,
+        filename,
+      );
       if (ir) {
         components.push(ir);
         continue;

@@ -87,6 +87,7 @@ export class CodeEmitter {
   toResult(opts?: {
     sourceMapSource?: string;
     sourceMapContent?: string;
+    sourceMapSources?: Record<string, string>;
   }): { code: string; map: any } {
     return printAst(this.toProgram(), opts);
   }
