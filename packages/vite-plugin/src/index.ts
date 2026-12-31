@@ -3,6 +3,7 @@ import path from "node:path";
 import type { HmrContext, ModuleNode, Plugin } from "vite";
 import {
   compileProjectFromLoader,
+  createDevPartitionHeuristic,
   parseModule,
   type CompilerBackend,
   type ParsedModule,
@@ -36,6 +37,11 @@ export interface LeviaPluginOptions {
    * Defaults to `true` in `vite` dev server (`serve`) and `false` in `vite build`.
    */
   debugLocals?: boolean;
+  /**
+   * Emit state-preserving `import.meta.hot` HMR glue (using `stableTableKey` snapshots).
+   * Defaults to `true` in `vite` dev server (`serve`) and `false` in `vite build`.
+   */
+  hmr?: boolean;
 }
 
 function normalizePath(p: string): string {
@@ -213,10 +219,19 @@ export function levia(options: LeviaPluginOptions = {}): Plugin {
         return null;
       }
 
+      const isDev = viteMode === "serve";
+      const partitionHeuristic =
+        options.partitionHeuristic !== undefined
+          ? options.partitionHeuristic
+          : isDev
+            ? createDevPartitionHeuristic()
+            : undefined;
+
       const result = compileProjectFromLoader(filepath, {
-        partitionHeuristic: options.partitionHeuristic,
+        partitionHeuristic,
         backend: options.backend,
-        debugLocals: options.debugLocals ?? viteMode === "serve",
+        debugLocals: options.debugLocals ?? isDev,
+        hmr: options.hmr ?? isDev,
         moduleCache,
         inlineNonComponentFiles: false,
         readFile(targetPath) {

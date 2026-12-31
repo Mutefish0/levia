@@ -25,8 +25,13 @@ export function emitMountAndExports(ctx: EmitContext): void {
     segHasGuardedResources,
     tableMaskWordCounts,
   } = ctx.optimized;
-  const { emitter, useTemplateFeature, tableHasRowSel, disposeNames } = ctx;
+  const { emitter, useTemplateFeature, tableHasRowSel, disposeNames, hmr } = ctx;
   const { hostTemplateMemberToRootKey } = ctx.templatePlan;
+
+  if (hmr) {
+    emitter.stmt(b.varDecl("let", "__hmrSnap", b.lit(null)));
+    emitter.stmt(b.varDecl("const", "__hmrMounts", b.arr([])));
+  }
 
   // 8. Mount function for entry component (synchronous initial mount in exact segment order!)
   const mountBody: AstNode[] = [
@@ -322,6 +327,27 @@ export function emitMountAndExports(ctx: EmitContext): void {
         b.arrow([], b.call(`${rootComp.name}_unmount`, [b.id("__rootId")])),
       ]),
     ),
+    ...(hmr
+      ? [
+          b.varDecl("const", "__hmrRemount", b.call("getActiveMountRemount")),
+          b.ifStmt(
+            b.id("__hmrRemount"),
+            b.exprStmt(
+              b.call(b.memberChain("__hmrMounts", "push"), [
+                b.obj([
+                  [
+                    "props",
+                    rootComp.propsParam
+                      ? b.id(rootComp.propsParam)
+                      : b.id("undefined"),
+                  ],
+                  ["remount", b.id("__hmrRemount")],
+                ]),
+              ]),
+            ),
+          ),
+        ]
+      : []),
     b.ret(b.id("__rootHost")),
   );
 
@@ -415,4 +441,98 @@ export function emitMountAndExports(ctx: EmitContext): void {
     }
   }
   emitter.stmt(b.exportDecl(b.fnDecl(`${rootComp.name}_dispose`, [], disposeBody)));
+
+  if (hmr) {
+    const snapBody: AstNode[] = [b.varDecl("const", "__snap", b.obj([]))];
+    for (const t of tables) {
+      if (t.hmrStateBindings.length === 0 && t.hmrListBindings.length === 0) {
+        continue;
+      }
+      const blockStmts: AstNode[] = [
+        b.varDecl("const", "__count", b.memberChain(t.archVar, "count")),
+        b.varDecl("const", "__states", b.obj([])),
+        b.varDecl("const", "__lists", b.obj([])),
+      ];
+      for (const st of t.hmrStateBindings) {
+        blockStmts.push(
+          b.exprStmt(
+            b.assign(
+              b.idx(b.id("__states"), b.lit(st.logicalKey)),
+              b.obj([
+                ["type", b.lit(st.type)],
+                [
+                  "values",
+                  b.call(b.memberChain("Array", "from"), [
+                    b.call(b.memberChain(t.archVar, "cols", st.colName, "slice"), [
+                      b.lit(0),
+                      b.id("__count"),
+                    ]),
+                  ]),
+                ],
+              ]),
+            ),
+          ),
+        );
+      }
+      for (const lst of t.hmrListBindings) {
+        blockStmts.push(
+          ...parseJsStmts(
+            `__lists[${JSON.stringify(lst.logicalKey)}] = Array.from({ length: __count }, (_, __r) => { const __l = ${t.archVar}.cols.${lst.colName}[__r]; return __l ? Array.from(__l, ({ id: _id, ...__rest }) => __rest) : []; });`,
+          ),
+        );
+      }
+      blockStmts.push(
+        b.exprStmt(
+          b.assign(
+            b.idx(b.id("__snap"), b.lit(t.stableKey)),
+            b.obj([
+              ["count", b.id("__count")],
+              ["states", b.id("__states")],
+              ["lists", b.id("__lists")],
+            ]),
+          ),
+        ),
+      );
+      snapBody.push(b.block(blockStmts));
+    }
+    snapBody.push(b.ret(b.id("__snap")));
+    emitter.stmt(b.exportDecl(b.fnDecl("__levia_hmr_snapshot", [], snapBody)));
+
+    const invokeRoot = rootComp.propsParam
+      ? `${rootComp.name}(__m.props)`
+      : `${rootComp.name}()`;
+    emitter.stmts(
+      parseJsStmts(`
+        export function __levia_hmr_apply(__snap, __mounts) {
+          for (let __i = 0; __i < __mounts.length; __i++) {
+            const __m = __mounts[__i];
+            __m.remount(() => {
+              __hmrSnap = __snap;
+              try {
+                return ${invokeRoot};
+              } finally {
+                __hmrSnap = null;
+              }
+            }, __m.beforeMount);
+          }
+        }
+        if (import.meta.hot) {
+          import.meta.hot.accept((__nextMod) => {
+            if (!__nextMod || !__nextMod.__levia_hmr_apply) {
+              import.meta.hot.invalidate();
+              return;
+            }
+            const __snap = __levia_hmr_snapshot();
+            const __mounts = __hmrMounts.splice(0, __hmrMounts.length);
+            if (__mounts.length === 0) {
+              ${rootComp.name}_dispose();
+              return;
+            }
+            __mounts[0].beforeMount = () => ${rootComp.name}_dispose();
+            __nextMod.__levia_hmr_apply(__snap, __mounts);
+          });
+        }
+      `),
+    );
+  }
 }

@@ -3,6 +3,7 @@ import * as runtime from "levia-js";
 import { compile } from "../parse.ts";
 import {
   createDefaultPartitionHeuristic,
+  createDevPartitionHeuristic,
   type PartitionHeuristic,
 } from "../partition.ts";
 import { loadCompiled } from "./compiled-module.ts";
@@ -358,5 +359,298 @@ describe("Progressive Fiber-Tree Partitioning & Pluggable Heuristics", () => {
 
     mod.App_unmount(0);
     runtime.flush();
+  });
+
+  it("produces identical runtime state, effects, and resource lifecycle across pure-inline (false), dev, and prod heuristics", () => {
+    const src = `
+      import {
+        createContext,
+        useContext,
+        useState,
+        useMemo,
+        useEffect,
+        useList,
+        useResource,
+        If,
+        List,
+        type Reactive,
+        type i32,
+        type bool,
+      } from "levia-js";
+
+      const ScaleCtx = createContext<{ scale: Reactive<i32> }>();
+
+      function Cell(props: { base: i32; bonus: Reactive<i32>; log: (msg: string) => void }) {
+        const { scale } = useContext(ScaleCtx);
+        const val = useMemo<i32>(() => (props.base + props.bonus) * scale);
+        useEffect(() => {
+          props.log("cell:" + props.base + "=" + val);
+        }, [val]);
+        return <host val={val} />;
+      }
+
+      function Row(props: { base: i32; bonus: Reactive<i32>; log: (msg: string) => void }) {
+        const [extra, setExtra] = useState<i32>(1);
+        const combined = useMemo<i32>(() => props.bonus + extra);
+        return <Cell base={props.base} bonus={combined} log={props.log} />;
+      }
+
+      function GuardedPanel(props: { tick: Reactive<i32>; log: (msg: string) => void }) {
+        const { scale } = useContext(ScaleCtx);
+        useResource(
+          () => {
+            props.log("res:create");
+            return "panel-res";
+          },
+          (r) => {
+            props.log("res:dispose:" + r);
+          },
+        );
+        const v = useMemo<i32>(() => props.tick * scale);
+        useEffect(() => {
+          props.log("panel:" + v);
+        }, [v]);
+        return <host v={v} />;
+      }
+
+      function CounterBadge(props: { tag: i32; tick: Reactive<i32>; log: (msg: string) => void }) {
+        const [local, setLocal] = useState<i32>(0);
+        useEffect(() => {
+          if (props.tick > 0) setLocal(local + 1);
+        }, [props.tick]);
+        const sum = useMemo<i32>(() => props.tag + props.tick + local);
+        useEffect(() => {
+          props.log("badge:" + props.tag + "=" + sum);
+        }, [sum]);
+        return <host sum={sum} />;
+      }
+
+      export function App(props: { log: (msg: string) => void }) {
+        const [tick, setTick] = useState<i32>(0);
+        const [scale, setScale] = useState<i32>(2);
+        const [showPanel, setShowPanel] = useState<bool>(true);
+        const items = useList<{ base: i32 }>([{ base: 10 }, { base: 20 }]);
+
+        return (
+          <host
+            onTick={() => { setTick(tick + 1); }}
+            onScale={(s: number) => { setScale(s); }}
+            onTogglePanel={() => { setShowPanel(!showPanel); }}
+            onAdd={(base: number) => { items.add({ base }); }}
+          >
+            <ScaleCtx.Provider scale={scale}>
+              <CounterBadge tag={1} tick={tick} log={props.log} />
+              <CounterBadge tag={2} tick={tick} log={props.log} />
+              <If when={showPanel}>
+                <GuardedPanel tick={tick} log={props.log} />
+              </If>
+              <List of={items}>
+                {(item) => (
+                  <Row base={item.base} bonus={tick} log={props.log} />
+                )}
+              </List>
+            </ScaleCtx.Provider>
+          </host>
+        );
+      }
+    `;
+
+    function runMode(heuristic: false | PartitionHeuristic | undefined) {
+      const res = compile(src, "EquivalenceApp.tsx", {
+        partitionHeuristic: heuristic,
+      });
+      const mod = loadCompiled(res.code);
+      const trace: string[] = [];
+      const snap = (label: string) => {
+        trace.push(`--- ${label} ---`);
+      };
+
+      snap("mount");
+      const host = mod.App({ log: (m: string) => trace.push(m) });
+      runtime.flush();
+
+      snap("tick1");
+      host.props.onTick();
+      runtime.flush();
+
+      snap("scale3");
+      host.props.onScale(3);
+      runtime.flush();
+
+      snap("hidePanel");
+      host.props.onTogglePanel();
+      runtime.flush();
+
+      snap("showPanel");
+      host.props.onTogglePanel();
+      runtime.flush();
+
+      snap("addRow30");
+      host.props.onAdd(30);
+      runtime.flush();
+
+      snap("unmount");
+      mod.App_unmount(0);
+      runtime.flush();
+      mod.App_dispose();
+
+      return { trace, res };
+    }
+
+    const inlineRun = runMode(false);
+    const prodRun = runMode(undefined);
+    const devRun = runMode(createDevPartitionHeuristic());
+
+    // Dev heuristic extracts CounterBadge (shared), GuardedPanel, List(items), Row, and Cell!
+    expect(devRun.res.tableManifest?.map((t) => t.stableTableKey)).toEqual([
+      "App",
+      "App/CounterBadge#0",
+      "App/GuardedPanel#0",
+      "App/List(items)#0",
+      "App/List(items)#0/Row#0",
+      "App/List(items)#0/Row#0/Cell#0",
+    ]);
+
+    // All three modes must produce the EXACT same behavioral trace (including resource create/dispose!)
+    expect(prodRun.trace).toEqual(inlineRun.trace);
+    expect(devRun.trace).toEqual(inlineRun.trace);
+  });
+
+  it("preserves scalar, record, and list states across dev HMR hot reload even when siblings are inserted", () => {
+    const v1Src = `
+      import { useState, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+
+      function Badge(props: { onReport: (v: number) => void }) {
+        const [local, setLocal] = useState<i32>(0);
+        const out = useMemo<i32>(() => local * 2);
+        useEffect(() => { props.onReport(out); }, [out]);
+        return <host kind="badge" out={out} onBump={() => setLocal((n) => n + 1)} />;
+      }
+
+      export function App(props: { onReport: (v: number) => void }) {
+        const [count, setCount] = useState<i32>(0);
+        const [pos, setPos] = useState<{ x: i32; y: i32 }>({ x: 1, y: 2 });
+        const items = useList<{ v: i32 }>([{ v: 10 }]);
+        return (
+          <host
+            kind="root"
+            count={count}
+            px={pos.x}
+            onInc={() => setCount((c) => c + 1)}
+            onMove={() => setPos((p) => ({ ...p, x: p.x + 8 }))}
+            onAdd={(v: number) => items.add({ v })}
+          >
+            <Badge onReport={props.onReport} />
+            <List of={items}>
+              {(item) => <host kind="item" v={item.v} />}
+            </List>
+          </host>
+        );
+      }
+    `;
+
+    // v2 inserts an unrelated <Banner /> sibling before <Badge /> AND changes Badge's formula (local * 10)!
+    const v2Src = `
+      import { useState, useMemo, useEffect, useList, List, type Reactive, type i32 } from "levia-js";
+
+      function Banner() {
+        const [open, setOpen] = useState<boolean>(true);
+        return <host kind="banner" open={open} onToggle={() => setOpen(!open)} />;
+      }
+
+      function Badge(props: { onReport: (v: number) => void }) {
+        const [local, setLocal] = useState<i32>(0);
+        const out = useMemo<i32>(() => local * 10);
+        useEffect(() => { props.onReport(out); }, [out]);
+        return <host kind="badge" out={out} onBump={() => setLocal((n) => n + 1)} />;
+      }
+
+      export function App(props: { onReport: (v: number) => void }) {
+        const [count, setCount] = useState<i32>(0);
+        const [pos, setPos] = useState<{ x: i32; y: i32 }>({ x: 1, y: 2 });
+        const items = useList<{ v: i32 }>([{ v: 10 }]);
+        return (
+          <host
+            kind="root"
+            count={count}
+            px={pos.x}
+            onInc={() => setCount((c) => c + 1)}
+            onMove={() => setPos((p) => ({ ...p, x: p.x + 8 }))}
+            onAdd={(v: number) => items.add({ v })}
+          >
+            <Banner />
+            <Badge onReport={props.onReport} />
+            <List of={items}>
+              {(item) => <host kind="item" v={item.v} />}
+            </List>
+          </host>
+        );
+      }
+    `;
+
+    const v1Compiled = compile(v1Src, "HmrApp.tsx", {
+      partitionHeuristic: createDevPartitionHeuristic(),
+      hmr: true,
+    });
+    const v2Compiled = compile(v2Src, "HmrApp.tsx", {
+      partitionHeuristic: createDevPartitionHeuristic(),
+      hmr: true,
+    });
+    const prodCompiled = compile(v1Src, "HmrApp.tsx", { hmr: false });
+
+    expect(v1Compiled.code).toContain("__levia_hmr_snapshot");
+    expect(v1Compiled.code).toContain("import.meta.hot");
+    expect(prodCompiled.code).not.toContain("__levia_hmr_snapshot");
+    expect(prodCompiled.code).not.toContain("import.meta.hot");
+
+    const v1 = loadCompiled(v1Compiled.code.replace(/\bimport\.meta\.hot\b/g, "undefined"));
+    const v2 = loadCompiled(v2Compiled.code.replace(/\bimport\.meta\.hot\b/g, "undefined"));
+
+    let lastBadgeOut = -1;
+    let activeHost: any = null;
+    const props = { onReport: (v: number) => { lastBadgeOut = v; } };
+
+    const remount = (nextCode: () => unknown, beforeMount?: () => void) => {
+      beforeMount?.();
+      activeHost = runtime.runWithMountScope(nextCode, remount).result;
+      runtime.flush();
+    };
+
+    // Initial mount of v1
+    activeHost = runtime.runWithMountScope(() => v1.App(props), remount).result;
+    runtime.flush();
+    expect(activeHost.props.count).toBe(0);
+    expect(lastBadgeOut).toBe(0);
+
+    // Mutate state in v1: count -> 5, pos.x -> 9, items -> [10, 99], Badge.local -> 3
+    for (let i = 0; i < 5; i++) activeHost.props.onInc();
+    activeHost.props.onMove();
+    activeHost.props.onAdd(99);
+    const badgeVarV1 = v1Compiled.tableManifest!.find(
+      (t) => t.stableTableKey === "App/Badge#0",
+    )!.tableVar;
+    const badgeTableV1 = v1[badgeVarV1];
+    for (let i = 0; i < 3; i++) badgeTableV1.cols.c0_host0[0].props.onBump();
+    runtime.flush();
+
+    expect(activeHost.props.count).toBe(5);
+    expect(activeHost.props.px).toBe(9);
+    expect(lastBadgeOut).toBe(6); // 3 * 2 in v1
+
+    // Trigger HMR reload v1 -> v2
+    const snap = v1.__levia_hmr_snapshot();
+    v2.__levia_hmr_apply(snap, [
+      { props, remount, beforeMount: () => v1.App_dispose() },
+    ]);
+
+    // All state preserved AND v2's new Badge formula (3 * 10 = 30) ran immediately!
+    expect(activeHost.props.count).toBe(5);
+    expect(activeHost.props.px).toBe(9);
+    expect(lastBadgeOut).toBe(30);
+    expect(Array.from(v2.App_Table.cols.__list_items[0]).map((x: any) => x.v)).toEqual([10, 99]);
+
+    v2.App_unmount(0);
+    runtime.flush();
+    v2.App_dispose();
   });
 });

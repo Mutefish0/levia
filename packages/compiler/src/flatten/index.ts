@@ -11,7 +11,7 @@ export function flattenProgram(
   components: ComponentIR[],
   entryName?: string,
   contextDecls: readonly ContextDeclIR[] = [],
-  opts?: { debugLocals?: boolean },
+  opts?: { debugLocals?: boolean; hmr?: boolean },
 ): FlattenedProgram {
   if (components.length === 0) {
     throw new Error("[Levia] No components provided to compileProgram.");

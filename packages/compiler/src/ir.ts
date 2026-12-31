@@ -265,6 +265,8 @@ export interface CompileProgramOptions {
   sourceMapSources?: Record<string, string>;
   /** Emit local `const` bindings for reactive reads inside useEffect/useMemo/events for DevTools hover inspection (dev only) */
   debugLocals?: boolean;
+  /** Emit dev-mode state-preserving HMR snapshot/restore helpers and `import.meta.hot.accept` */
+  hmr?: boolean;
 }
 
 export interface ProjectLoader {
@@ -274,6 +276,8 @@ export interface ProjectLoader {
   backend?: CompilerBackend;
   /** Emit local `const` bindings for reactive reads for DevTools hover inspection (dev only) */
   debugLocals?: boolean;
+  /** Emit dev-mode state-preserving HMR snapshot/restore helpers and `import.meta.hot.accept` */
+  hmr?: boolean;
   readFile(filePath: string): string;
   resolveImport(fromFile: string, specifier: string): string | null;
   /** Optional per-file parsed module cache (reused across Vite HMR updates) */

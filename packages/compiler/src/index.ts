@@ -5,6 +5,7 @@ export {
   canShareSiblings,
   computeSumCol,
   createDefaultPartitionHeuristic,
+  createDevPartitionHeuristic,
   partitionProgram,
 } from "./partition.js";
 export type {

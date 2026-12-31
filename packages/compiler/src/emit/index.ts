@@ -68,6 +68,10 @@ export function emitProgram(
   if (tables.some(tableHasRowSel) || segments.some(segHasSinkSel)) {
     emitter.addRuntimeImport("createRowSelection");
   }
+  const hmr = Boolean(options?.hmr);
+  if (hmr) {
+    emitter.addRuntimeImport("getActiveMountRemount");
+  }
   if (options?.extraRuntimeImports) {
     for (const extra of options.extraRuntimeImports) {
       emitter.addRuntimeImport(extra);
@@ -85,6 +89,7 @@ export function emitProgram(
     tableHasRowSel,
     segHasSinkSel,
     disposeNames: [],
+    hmr,
   };
 
   // 0. Emit backend template declarations

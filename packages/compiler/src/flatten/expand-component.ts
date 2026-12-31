@@ -198,8 +198,10 @@ export function expandComponent(
   const localStatics = new Map<string, { tableIdx: number; colName: string; mutable: boolean }>();
 
   for (const a of comp.atomics) {
-    table.stableStateCols.push(`${relPrefix}${a.name}`);
+    const logicalKey = `${relPrefix}${a.name}`;
+    table.stableStateCols.push(logicalKey);
     const colName = `${prefix}${a.name}`;
+    table.hmrStateBindings.push({ logicalKey, colName, type: a.type });
     const bitIdx = table.atomics.size;
     const wordIdx = Math.floor(bitIdx / 30);
     const bitMask = 1 << (bitIdx % 30);
@@ -232,6 +234,11 @@ export function expandComponent(
     }> = [];
     for (const f of rec.fields) {
       const colName = `${recColName}__${f.name}`;
+      table.hmrStateBindings.push({
+        logicalKey: `${relPrefix}${rec.name}.${f.name}`,
+        colName,
+        type: f.type,
+      });
       const bitIdx = table.atomics.size;
       const wordIdx = Math.floor(bitIdx / 30);
       const bitMask = 1 << (bitIdx % 30);
@@ -316,10 +323,12 @@ export function expandComponent(
     }
   }
   for (const l of comp.lists ?? []) {
-    if (!l.name.startsWith("__part_")) {
-      table.stableListCols.push(`${relPrefix}${l.name}`);
-    }
     const colName = `${prefix}__list_${l.name}`;
+    if (!l.name.startsWith("__part_")) {
+      const logicalKey = `${relPrefix}${l.name}`;
+      table.stableListCols.push(logicalKey);
+      table.hmrListBindings.push({ logicalKey, colName });
+    }
     table.lists.set(colName, { colName, decl: l });
     localLists.set(l.name, { tableIdx: table.index, colName, decl: l });
   }
@@ -479,10 +488,15 @@ export function expandComponent(
         });
         initArg = res.code;
       }
+      const isUserList = !l.name.startsWith("__part_");
+      const hmrListArg =
+        ctx.hmr && isUserList
+          ? `(__hmrSnap?.[${JSON.stringify(table.stableKey)}]?.lists?.[${JSON.stringify(`${relPrefix}${l.name}`)}]?.[__r] ?? (${initArg}))`
+          : initArg;
       addInitLine(
         initialSeg,
         guard,
-        `${table.archVar}.cols.${colName}[__r] = createList(${fieldsSpec}, ${initArg});`,
+        `${table.archVar}.cols.${colName}[__r] = createList(${fieldsSpec}, ${hmrListArg});`,
       );
       initialSeg.initializedLists.add(colName);
     } else if (step.kind === "atomic") {
@@ -498,11 +512,17 @@ export function expandComponent(
         ...(a.initAst ? { sourceAst: a.initAst } : {}),
       });
       const coercedAst = coerceExprAst(a.type, cloneAst(res.ast));
+      const hmrRestoreStmts: AstNode[] = ctx.hmr
+        ? parseJsStmts(
+            `if (__hmrSnap) { const __hs = __hmrSnap[${JSON.stringify(table.stableKey)}]?.states?.[${JSON.stringify(`${relPrefix}${a.name}`)}]; if (__hs && __hs.type === ${JSON.stringify(a.type)} && __r < __hs.values.length) __v = __hs.values[__r]; }`,
+          )
+        : [];
       addInitStmt(
         initialSeg,
         guard,
         b.block([
-          b.varDecl("const", "__v", coercedAst, a.loc),
+          b.varDecl(ctx.hmr ? "let" : "const", "__v", coercedAst, a.loc),
+          ...hmrRestoreStmts,
           b.exprStmt(b.assign(b.idx(b.memberChain(table.archVar, "cols", colName), "__r"), b.id("__v"))),
           b.exprStmt(b.assign(b.idx(b.memberChain(table.archVar, "cols", `${colName}__next`), "__r"), b.id("__v"))),
           b.ifStmt(
@@ -556,10 +576,13 @@ export function expandComponent(
               localJsPrefix: prefix,
             });
             const coerced = coerceExpr(f.type, fRes.code);
+            const hmrFieldRestore = ctx.hmr
+              ? `if (__hmrSnap) { const __hs = __hmrSnap[${JSON.stringify(table.stableKey)}]?.states?.[${JSON.stringify(`${relPrefix}${rec.name}.${f.fieldName}`)}]; if (__hs && __hs.type === ${JSON.stringify(f.type)} && __r < __hs.values.length) __v = __hs.values[__r]; }`
+              : "";
             addInitLine(
               initialSeg,
               guard,
-              `{ const __v = ${coerced}; ${table.archVar}.cols.${f.colName}[__r] = __v; ${table.archVar}.cols.${f.colName}__next[__r] = __v; if (${table.archVar}.cols.${f.colName}__prev) ${table.archVar}.cols.${f.colName}__prev[__r] = __v; }`,
+              `{ ${ctx.hmr ? "let" : "const"} __v = ${coerced}; ${hmrFieldRestore} ${table.archVar}.cols.${f.colName}[__r] = __v; ${table.archVar}.cols.${f.colName}__next[__r] = __v; if (${table.archVar}.cols.${f.colName}__prev) ${table.archVar}.cols.${f.colName}__prev[__r] = __v; }`,
             );
           }
         }
@@ -576,7 +599,10 @@ export function expandComponent(
         const fieldInits = recMeta.fields
           .map((f) => {
             const coerced = coerceExpr(f.type, `__rec.${f.fieldName}`);
-            return `{ const __v = ${coerced}; ${table.archVar}.cols.${f.colName}[__r] = __v; ${table.archVar}.cols.${f.colName}__next[__r] = __v; if (${table.archVar}.cols.${f.colName}__prev) ${table.archVar}.cols.${f.colName}__prev[__r] = __v; }`;
+            const hmrFieldRestore = ctx.hmr
+              ? `if (__hmrSnap) { const __hs = __hmrSnap[${JSON.stringify(table.stableKey)}]?.states?.[${JSON.stringify(`${relPrefix}${rec.name}.${f.fieldName}`)}]; if (__hs && __hs.type === ${JSON.stringify(f.type)} && __r < __hs.values.length) __v = __hs.values[__r]; }`
+              : "";
+            return `{ ${ctx.hmr ? "let" : "const"} __v = ${coerced}; ${hmrFieldRestore} ${table.archVar}.cols.${f.colName}[__r] = __v; ${table.archVar}.cols.${f.colName}__next[__r] = __v; if (${table.archVar}.cols.${f.colName}__prev) ${table.archVar}.cols.${f.colName}__prev[__r] = __v; }`;
           })
           .join(" ");
         addInitLine(

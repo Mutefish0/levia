@@ -264,4 +264,46 @@ describe("@levia/vite-plugin", () => {
     );
     expect(resolveLeviaImport(entry, "levia-js")).toBeNull();
   });
+
+  it("enables dev partition heuristic and HMR glue in serve mode and omits HMR in build mode", () => {
+    const dir = createTempProject({
+      "App.tsx": `
+        import { useState, type Reactive } from "levia-js";
+        function Leaf(props: { v: Reactive<number> }) {
+          return <span data-v={props.v} />;
+        }
+        export function App() {
+          const [v, setV] = useState<number>(1);
+          return (
+            <div onClick={() => setV(v + 1)}>
+              <Leaf v={v} />
+            </div>
+          );
+        }
+      `,
+    });
+    const entry = path.join(dir, "App.tsx");
+    const source = fs.readFileSync(entry, "utf8");
+
+    // serve mode (default): dev partition splits Leaf into its own table + emits HMR glue
+    const devPlugin = levia();
+    const devRes = callTransform(devPlugin, source, entry) as { code: string };
+    expect(devRes.code).toContain("import.meta.hot");
+    expect(devRes.code).toContain("__levia_hmr_snapshot");
+    expect(devRes.code.match(/createTable\(/g)?.length).toBe(2);
+
+    // build mode: prod heuristic keeps tiny Leaf merged + omits HMR glue
+    const prodPlugin = levia();
+    const configResolved = prodPlugin.configResolved;
+    const cfgFn =
+      typeof configResolved === "function"
+        ? configResolved
+        : configResolved?.handler;
+    cfgFn?.call({} as never, { command: "build" } as never);
+
+    const prodRes = callTransform(prodPlugin, source, entry) as { code: string };
+    expect(prodRes.code).not.toContain("import.meta.hot");
+    expect(prodRes.code).not.toContain("__levia_hmr_snapshot");
+    expect(prodRes.code.match(/createTable\(/g)?.length).toBe(1);
+  });
 });

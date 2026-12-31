@@ -150,6 +150,17 @@ export interface TableSpec {
   stableStateCols: string[];
   /** Stable logical dynamic list column names (excluding synthetic __part_ lists) */
   stableListCols: string[];
+  /** Per-column HMR state bindings (logicalKey -> runtime colName & AtomicType) */
+  hmrStateBindings: Array<{
+    logicalKey: string;
+    colName: string;
+    type: AtomicType;
+  }>;
+  /** Per-column HMR list bindings (logicalKey -> runtime list colName) */
+  hmrListBindings: Array<{
+    logicalKey: string;
+    colName: string;
+  }>;
   isLoop: boolean;
   parentTableIdx?: number;
   listColName?: string;

@@ -1,0 +1,26 @@
+/** @jsxImportSource react */
+import { useMemo, useState } from "react";
+
+export function ChildCounter(props: { multiplier: number }) {
+  const [local, setLocal] = useState(0);
+  // 试试把这里的 `local * props.multiplier` 改成 `local * props.multiplier + 100`
+  const computed = useMemo(
+    () => local * props.multiplier,
+    [local, props.multiplier],
+  );
+
+  return (
+    <div className="block">
+      <h3>ChildCounter (跨文件子组件)</h3>
+      <div>
+        local = <strong>{local}</strong>, computed = <strong>{computed}</strong>
+      </div>
+      <div className="row">
+        <button onClick={() => setLocal((n) => n + 1)}>Child +1</button>
+        <button className="secondary" onClick={() => setLocal(0)}>
+          Reset Child
+        </button>
+      </div>
+    </div>
+  );
+}

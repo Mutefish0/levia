@@ -27,7 +27,10 @@ export function compileProgram(
     partitioned.components,
     entryName,
     options?.contexts,
-    { debugLocals: Boolean(options?.debugLocals) },
+    {
+      debugLocals: Boolean(options?.debugLocals),
+      hmr: Boolean(options?.hmr),
+    },
   );
   const optimized = optimizeProgram(flattened);
   const result = emitProgram(optimized, options);

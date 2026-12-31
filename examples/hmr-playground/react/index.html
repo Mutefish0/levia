@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>React — HMR Playground</title>
+  </head>
+  <body>
+    <main class="container">
+      <header class="top">
+        <h1>React Fast Refresh Playground</h1>
+        <p class="subtitle">
+          独立 Vite Dev Server（仅 <code>@vitejs/plugin-react</code>），编辑
+          <code>react/src/App.tsx</code> 或 <code>react/src/ChildCounter.tsx</code> 对比热更新。
+        </p>
+        <div class="tips">
+          <span>1. 改文案/样式</span>
+          <span>2. 改 <code>ChildCounter.tsx</code> 公式</span>
+          <span>3. 调换两个 <code>useState</code> 顺序</span>
+          <span>4. 在 <code>&lt;ChildCounter /&gt;</code> 前插入新兄弟元素</span>
+          <span>5. 在输入框打字后触发 HMR</span>
+        </div>
+      </header>
+      <section class="panel">
+        <div id="app"></div>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

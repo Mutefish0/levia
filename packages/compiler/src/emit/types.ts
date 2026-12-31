@@ -61,4 +61,5 @@ export interface EmitContext {
   tableHasRowSel: (t: TableSpec) => boolean;
   segHasSinkSel: (seg: SystemSegment) => boolean;
   disposeNames: string[];
+  hmr: boolean;
 }

@@ -683,30 +683,12 @@ export function render(
     prepareGpuContainer(container as HTMLElement);
   }
 
-  const fragment = doc.createDocumentFragment();
-  const prevRoot = setDomRoot(fragment);
+  const prevRoot = setDomRoot(container);
   const prevContainer = setDomContainer(container);
   let unmounts: Array<() => void> = [];
-
-  try {
-    const scope = runWithMountScope(code);
-    unmounts = scope.unmounts;
-    if (fragment.firstChild !== null) {
-      container.appendChild(fragment);
-    }
-    setDomRoot(container);
-    flush();
-  } catch (err) {
-    setDomRoot(prevRoot);
-    setDomContainer(prevContainer);
-    throw err;
-  }
-
   let disposed = false;
-  return function dispose(): void {
-    if (disposed) return;
-    disposed = true;
 
+  function unmountCurrent(): void {
     const currentRootBeforeDispose = setDomRoot(container);
     const currentContainerBeforeDispose = setDomContainer(container);
     try {
@@ -715,11 +697,53 @@ export function render(
       }
       flush();
     } finally {
-      setDomRoot(currentRootBeforeDispose === container ? prevRoot : currentRootBeforeDispose);
+      setDomRoot(
+        currentRootBeforeDispose === container ? prevRoot : currentRootBeforeDispose,
+      );
       setDomContainer(
-        currentContainerBeforeDispose === container ? prevContainer : currentContainerBeforeDispose,
+        currentContainerBeforeDispose === container
+          ? prevContainer
+          : currentContainerBeforeDispose,
       );
     }
+    unmounts = [];
+  }
+
+  function mountCode(fn: () => unknown): void {
+    const fragment = doc.createDocumentFragment();
+    setDomRoot(fragment);
+    setDomContainer(container);
+    try {
+      const scope = runWithMountScope(fn, remount);
+      unmounts = scope.unmounts;
+      if (fragment.firstChild !== null) {
+        container.appendChild(fragment);
+      }
+      setDomRoot(container);
+      flush();
+    } catch (err) {
+      setDomRoot(prevRoot);
+      setDomContainer(prevContainer);
+      throw err;
+    }
+  }
+
+  function remount(nextCode: () => unknown, beforeMount?: () => void): void {
+    if (disposed) return;
+    unmountCurrent();
+    beforeMount?.();
+    while (container.firstChild) {
+      container.removeChild(container.firstChild);
+    }
+    mountCode(nextCode);
+  }
+
+  mountCode(code);
+
+  return function dispose(): void {
+    if (disposed) return;
+    disposed = true;
+    unmountCurrent();
   };
 }
 

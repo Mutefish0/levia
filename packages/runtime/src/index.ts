@@ -188,24 +188,40 @@ export function registerCompact(fn: () => void): () => void {
 
 let activeMountUnmounts: Array<() => void> | null = null;
 
+export type HmrRemountFn = (
+  nextCode: () => unknown,
+  beforeMount?: () => void,
+) => void;
+let activeMountRemount: HmrRemountFn | null = null;
+
 export function registerRootUnmount(fn: () => void): void {
   if (activeMountUnmounts !== null) {
     activeMountUnmounts.push(fn);
   }
 }
 
-export function runWithMountScope<T>(fn: () => T): {
+export function getActiveMountRemount(): HmrRemountFn | null {
+  return activeMountRemount;
+}
+
+export function runWithMountScope<T>(
+  fn: () => T,
+  remount?: HmrRemountFn,
+): {
   result: T;
   unmounts: Array<() => void>;
 } {
   const prev = activeMountUnmounts;
+  const prevRemount = activeMountRemount;
   const unmounts: Array<() => void> = [];
   activeMountUnmounts = unmounts;
+  activeMountRemount = remount ?? null;
   try {
     const result = fn();
     return { result, unmounts };
   } finally {
     activeMountUnmounts = prev;
+    activeMountRemount = prevRemount;
   }
 }
 

@@ -249,6 +249,60 @@ export function createDefaultPartitionHeuristic(
 }
 
 /**
+ * Dev-mode fine-grained partitioning heuristic:
+ * - Consecutive same-type siblings that satisfy `canShareSiblings` are grouped into ONE shared table.
+ * - Every other direct named child component is extracted into its own table (regardless of column count).
+ * - Each extracted tree is recursively partitioned by the worklist loop, preserving strict single-parent
+ *   O(1) cross-table addressing and deterministic `stableTableKey` paths for debugging and HMR.
+ */
+export function createDevPartitionHeuristic(): PartitionHeuristic {
+  return function devPartitionHeuristic(tree: PartitionTree): PartitionPlan {
+    const extractions: PartitionAction[] = [];
+    const parent = tree.root;
+    if (parent.kind === "ref" || parent.children.length === 0) {
+      return { extractions };
+    }
+
+    let i = 0;
+    while (i < parent.children.length) {
+      const first = parent.children[i];
+      if (first.kind !== "component") {
+        i++;
+        continue;
+      }
+      let j = i + 1;
+      while (
+        j < parent.children.length &&
+        canShareSiblings(first, parent.children[j])
+      ) {
+        const prevOrder = parent.children[j - 1].templateOrderIdx;
+        const curOrder = parent.children[j].templateOrderIdx;
+        if (
+          prevOrder !== undefined &&
+          curOrder !== undefined &&
+          curOrder !== prevOrder + 1
+        ) {
+          break;
+        }
+        j++;
+      }
+      if (j - i >= 2) {
+        extractions.push({
+          kind: "share",
+          parent,
+          children: parent.children.slice(i, j),
+        });
+      } else {
+        extractions.push({ kind: "extract", parent, child: first });
+      }
+      i = j;
+    }
+
+    return { extractions };
+  };
+}
+
+/**
  * Progressive Fiber-tree partitioning algorithm:
  * 1. Build a lightweight Fiber tree from ComponentIRs.
  * 2. Bottom-up DFS: extract every <List>/<For> subtree into its own PartitionTree, leaving a ref fiber.

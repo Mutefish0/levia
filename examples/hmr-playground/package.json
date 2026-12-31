@@ -1,0 +1,25 @@
+{
+  "name": "@levia/hmr-playground",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:levia": "vite --config vite.levia.config.ts",
+    "dev:react": "vite --config vite.react.config.ts",
+    "build:levia": "vite build --config vite.levia.config.ts",
+    "build:react": "vite build --config vite.react.config.ts",
+    "build": "pnpm run build:levia && pnpm run build:react"
+  },
+  "dependencies": {
+    "@levia/dom": "workspace:*",
+    "levia-js": "workspace:*",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@levia/vite-plugin": "workspace:*",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.7.0",
+    "vite": "^6.0.0"
+  }
+}
