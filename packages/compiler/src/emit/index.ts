@@ -28,12 +28,15 @@ export function emitProgram(
     optimized;
 
   const backend: CompilerBackend = options?.backend ?? createGenericBackend();
-  const useTemplateFeature = Boolean(
-    backend.supportsTemplates &&
-      backend.emitTemplateDecl &&
-      backend.emitInstantiateTemplate &&
-      backend.emitInsertHost,
-  );
+  const hmr = Boolean(options?.hmr);
+  const useTemplateFeature =
+    !hmr &&
+    Boolean(
+      backend.supportsTemplates &&
+        backend.emitTemplateDecl &&
+        backend.emitInstantiateTemplate &&
+        backend.emitInsertHost,
+    );
 
   const tableHasRowSel = (t: TableSpec): boolean =>
     t.isLoop && (tableMaskWordCounts.get(t.index)?.totalWords ?? 0) > 0;
@@ -68,9 +71,13 @@ export function emitProgram(
   if (tables.some(tableHasRowSel) || segments.some(segHasSinkSel)) {
     emitter.addRuntimeImport("createRowSelection");
   }
-  const hmr = Boolean(options?.hmr);
   if (hmr) {
-    emitter.addRuntimeImport("getActiveMountRemount");
+    emitter.addRuntimeImport(
+      "getActiveMountRemount",
+      "isHmrPreservingHosts",
+      "hmrClearHostProp",
+      "hmrPlaceReusedHost",
+    );
   }
   if (options?.extraRuntimeImports) {
     for (const extra of options.extraRuntimeImports) {

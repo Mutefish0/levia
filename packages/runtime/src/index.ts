@@ -193,6 +193,77 @@ export type HmrRemountFn = (
   beforeMount?: () => void,
 ) => void;
 let activeMountRemount: HmrRemountFn | null = null;
+let hmrPreservingHosts = false;
+
+export function isHmrPreservingHosts(): boolean {
+  return hmrPreservingHosts;
+}
+
+export function setHmrPreservingHosts(v: boolean): void {
+  hmrPreservingHosts = v;
+}
+
+export function hmrClearHostProp(host: any, key: string): void {
+  if (!host) return;
+  if (
+    "props" in host &&
+    typeof host.props === "object" &&
+    host.props !== null &&
+    !("nodeType" in host)
+  ) {
+    delete host.props[key];
+    return;
+  }
+  if (host.nodeType === 3) {
+    if (key === "textContent" || key === "text") host.nodeValue = "";
+    return;
+  }
+  if (
+    key.length > 2 &&
+    key.charCodeAt(0) === 111 &&
+    key.charCodeAt(1) === 110 &&
+    key.charCodeAt(2) >= 65 &&
+    key.charCodeAt(2) <= 90
+  ) {
+    const ev = key.slice(2).toLowerCase();
+    host[`$$${ev}`] = null;
+    host[`$$${ev}Id`] = undefined;
+    host[`$$${ev}Gen`] = undefined;
+    return;
+  }
+  if (key === "className" || key === "class") {
+    host.className = "";
+  } else if (key === "style") {
+    if (host.style) host.style.cssText = "";
+  } else if (key === "textContent" || key === "text") {
+    host.textContent = "";
+  } else if (typeof host.removeAttribute === "function") {
+    host.removeAttribute(key);
+  }
+}
+
+export function hmrPlaceReusedHost(
+  host: any,
+  parent: any,
+  before: any,
+  cursors: Map<any, any>,
+): void {
+  if (!host || !parent || typeof parent.insertBefore !== "function") return;
+  if (before != null) {
+    if (host.parentNode !== parent || host.nextSibling !== before) {
+      parent.insertBefore(host, before);
+    }
+    return;
+  }
+  const hasCursor = cursors.has(parent);
+  const expected = hasCursor ? cursors.get(parent) : parent.firstChild;
+  if (host === expected) {
+    cursors.set(parent, host.nextSibling);
+    return;
+  }
+  parent.insertBefore(host, expected ?? null);
+  cursors.set(parent, host.nextSibling);
+}
 
 export function registerRootUnmount(fn: () => void): void {
   if (activeMountUnmounts !== null) {

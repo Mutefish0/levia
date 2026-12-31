@@ -30,6 +30,7 @@ export function emitMountAndExports(ctx: EmitContext): void {
 
   if (hmr) {
     emitter.stmt(b.varDecl("let", "__hmrSnap", b.lit(null)));
+    emitter.stmt(b.varDecl("let", "__hmrCursors", b.lit(null)));
     emitter.stmt(b.varDecl("const", "__hmrMounts", b.arr([])));
   }
 
@@ -445,13 +446,18 @@ export function emitMountAndExports(ctx: EmitContext): void {
   if (hmr) {
     const snapBody: AstNode[] = [b.varDecl("const", "__snap", b.obj([]))];
     for (const t of tables) {
-      if (t.hmrStateBindings.length === 0 && t.hmrListBindings.length === 0) {
+      if (
+        t.hmrStateBindings.length === 0 &&
+        t.hmrListBindings.length === 0 &&
+        t.hosts.length === 0
+      ) {
         continue;
       }
       const blockStmts: AstNode[] = [
         b.varDecl("const", "__count", b.memberChain(t.archVar, "count")),
         b.varDecl("const", "__states", b.obj([])),
         b.varDecl("const", "__lists", b.obj([])),
+        b.varDecl("const", "__hosts", b.obj([])),
       ];
       for (const st of t.hmrStateBindings) {
         blockStmts.push(
@@ -460,6 +466,7 @@ export function emitMountAndExports(ctx: EmitContext): void {
               b.idx(b.id("__states"), b.lit(st.logicalKey)),
               b.obj([
                 ["type", b.lit(st.type)],
+                ["init", b.lit(st.initSig)],
                 [
                   "values",
                   b.call(b.memberChain("Array", "from"), [
@@ -477,8 +484,38 @@ export function emitMountAndExports(ctx: EmitContext): void {
       for (const lst of t.hmrListBindings) {
         blockStmts.push(
           ...parseJsStmts(
-            `__lists[${JSON.stringify(lst.logicalKey)}] = Array.from({ length: __count }, (_, __r) => { const __l = ${t.archVar}.cols.${lst.colName}[__r]; return __l ? Array.from(__l, ({ id: _id, ...__rest }) => __rest) : []; });`,
+            `__lists[${JSON.stringify(lst.logicalKey)}] = { init: ${JSON.stringify(lst.initSig)}, values: Array.from({ length: __count }, (_, __r) => { const __l = ${t.archVar}.cols.${lst.colName}[__r]; return __l ? Array.from(__l, ({ id: _id, ...__rest }) => __rest) : []; }) };`,
           ),
+        );
+      }
+      for (const h of t.hosts) {
+        if (!h.stableHostKey) continue;
+        const propEntries: string[] = [];
+        const eventNames: string[] = [];
+        for (const p of h.props) {
+          if (p.isEvent) {
+            eventNames.push(p.propName);
+          } else if (p.dynamicMeta) {
+            const readCol = p.dynamicMeta.isBoolCommitted
+              ? `Array.from(${t.archVar}.cols.${p.dynamicMeta.committedColName}.slice(0, __count), (__b) => __b !== 0)`
+              : `Array.from(${t.archVar}.cols.${p.dynamicMeta.committedColName}.slice(0, __count))`;
+            propEntries.push(`__hp[${JSON.stringify(p.propName)}] = ${readCol};`);
+          }
+        }
+        blockStmts.push(
+          ...parseJsStmts(`
+            {
+              const __hp = {};
+              ${propEntries.join("\n")}
+              __hosts[${JSON.stringify(h.stableHostKey)}] = {
+                tag: ${JSON.stringify(h.tag ?? "host")},
+                nodes: Array.from(${t.archVar}.cols.${h.colName}.slice(0, __count)),
+                props: __hp,
+                events: ${JSON.stringify(eventNames)},
+                claimed: new Array(__count).fill(false),
+              };
+            }
+          `),
         );
       }
       blockStmts.push(
@@ -489,6 +526,7 @@ export function emitMountAndExports(ctx: EmitContext): void {
               ["count", b.id("__count")],
               ["states", b.id("__states")],
               ["lists", b.id("__lists")],
+              ["hosts", b.id("__hosts")],
             ]),
           ),
         ),
@@ -508,12 +546,28 @@ export function emitMountAndExports(ctx: EmitContext): void {
             const __m = __mounts[__i];
             __m.remount(() => {
               __hmrSnap = __snap;
+              __hmrCursors = new Map();
               try {
                 return ${invokeRoot};
               } finally {
                 __hmrSnap = null;
+                __hmrCursors = null;
               }
             }, __m.beforeMount);
+          }
+          for (const __tk in __snap) {
+            const __th = __snap[__tk]?.hosts;
+            if (!__th) continue;
+            for (const __hk in __th) {
+              const __entry = __th[__hk];
+              for (let __ni = 0; __ni < __entry.nodes.length; __ni++) {
+                if (!__entry.claimed[__ni] && __entry.nodes[__ni]) {
+                  const __orphan = __entry.nodes[__ni];
+                  if (typeof __orphan.remove === "function") __orphan.remove();
+                  else __orphan.removed = true;
+                }
+              }
+            }
           }
         }
         if (import.meta.hot) {

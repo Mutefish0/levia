@@ -85,6 +85,8 @@ export interface FlattenedHostProp {
 
 export interface FlattenedHost {
   colName: string;
+  /** Deterministic host key within its owner table, e.g. "div#0", "input#0", "#text#0" */
+  stableHostKey?: string;
   tag?: string;
   parentHostCol?: string;
   tableIdx: number;
@@ -150,16 +152,18 @@ export interface TableSpec {
   stableStateCols: string[];
   /** Stable logical dynamic list column names (excluding synthetic __part_ lists) */
   stableListCols: string[];
-  /** Per-column HMR state bindings (logicalKey -> runtime colName & AtomicType) */
+  /** Per-column HMR state bindings (logicalKey -> runtime colName, AtomicType & normalized init signature) */
   hmrStateBindings: Array<{
     logicalKey: string;
     colName: string;
     type: AtomicType;
+    initSig: string;
   }>;
-  /** Per-column HMR list bindings (logicalKey -> runtime list colName) */
+  /** Per-column HMR list bindings (logicalKey -> runtime list colName & normalized init signature) */
   hmrListBindings: Array<{
     logicalKey: string;
     colName: string;
+    initSig: string;
   }>;
   isLoop: boolean;
   parentTableIdx?: number;

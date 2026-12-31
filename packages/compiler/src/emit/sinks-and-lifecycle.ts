@@ -60,14 +60,17 @@ export function emitSinksAndLifecycle(ctx: EmitContext): void {
     const sinkBody: AstNode[] = [];
 
     if (hasPendingDrain) {
+      const removePendingStmts = parseJsStmts(
+        backend.emitRemoveHost(backendCtx, `${t.name}_pendingRemoveHosts[__i]`),
+      );
       sinkBody.push(
         b.ifStmt(
           b.binary(">", b.memberChain(`${t.name}_pendingRemoveHosts`, "length"), b.lit(0)),
           [
             b.forRange("__i", b.memberChain(`${t.name}_pendingRemoveHosts`, "length"), [
-              ...parseJsStmts(
-                backend.emitRemoveHost(backendCtx, `${t.name}_pendingRemoveHosts[__i]`),
-              ),
+              ...(ctx.hmr
+                ? [b.ifStmt(b.unary("!", b.call("isHmrPreservingHosts")), removePendingStmts)]
+                : removePendingStmts),
             ]),
             b.exprStmt(
               b.assign(b.memberChain(`${t.name}_pendingRemoveHosts`, "length"), b.lit(0)),
@@ -319,13 +322,16 @@ export function emitSinksAndLifecycle(ctx: EmitContext): void {
           b.exprStmt(b.assign(b.idx(b.memberChain(t.archVar, "cols", h.colName), "__r"), b.lit(null))),
         );
       } else {
+        const removeHostStmts = parseJsStmts(
+          backend.emitRemoveHost(backendCtx, `${t.archVar}.cols.${h.colName}[__r]`),
+        );
         delStmts.push(
           b.ifStmt(
             b.binary("!==", b.idx(b.memberChain(t.archVar, "cols", h.colName), "__r"), b.lit(null)),
             [
-              ...parseJsStmts(
-                backend.emitRemoveHost(backendCtx, `${t.archVar}.cols.${h.colName}[__r]`),
-              ),
+              ...(ctx.hmr
+                ? [b.ifStmt(b.unary("!", b.call("isHmrPreservingHosts")), removeHostStmts)]
+                : removeHostStmts),
               b.exprStmt(
                 b.assign(b.idx(b.memberChain(t.archVar, "cols", h.colName), "__r"), b.lit(null)),
               ),
@@ -373,10 +379,13 @@ export function emitSinksAndLifecycle(ctx: EmitContext): void {
         if (batchPlan?.flushStmt) {
           removeAltBody.push(...parseJsStmts(batchPlan.flushStmt));
         }
+        const removeAltHostStmts = parseJsStmts(
+          backend.emitRemoveHost(backendCtx, `${t.archVar}.cols.${h.colName}[__r]`),
+        );
         removeAltBody.push(
-          ...parseJsStmts(
-            backend.emitRemoveHost(backendCtx, `${t.archVar}.cols.${h.colName}[__r]`),
-          ),
+          ...(ctx.hmr
+            ? [b.ifStmt(b.unary("!", b.call("isHmrPreservingHosts")), removeAltHostStmts)]
+            : removeAltHostStmts),
           b.exprStmt(b.assign(hostColAcc(), b.lit(null))),
         );
         if (tmplForRoot) {

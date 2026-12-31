@@ -20,8 +20,12 @@ import {
 // Phase B.5 & B.6: Dirty Host Bits, Committed Columns & L1 Column Bitmasks
 // ============================================================================
 
-export function optimizeProgram(flattened: FlattenedProgram): OptimizedProgram {
+export function optimizeProgram(
+  flattened: FlattenedProgram,
+  opts?: { hmr?: boolean },
+): OptimizedProgram {
   const { tables, segments } = flattened;
+  const hmr = Boolean(opts?.hmr);
 
   // Phase B.5: Assign Dynamic Host Prop Dirty Bits & Committed Columns
   const tableDirtyWords = new Map<number, number>();
@@ -34,10 +38,15 @@ export function optimizeProgram(flattened: FlattenedProgram): OptimizedProgram {
   for (const t of tables) {
     let propIdx = 0;
     let hasGuardedHost = false;
+    const hostTagCounts = new Map<string, number>();
     for (const h of t.hosts) {
+      const tagKey = h.tag ?? "host";
+      const tagOcc = hostTagCounts.get(tagKey) ?? 0;
+      hostTagCounts.set(tagKey, tagOcc + 1);
+      h.stableHostKey = `${tagKey}#${tagOcc}`;
       if (h.guard) hasGuardedHost = true;
       for (const p of h.props) {
-        if (p.isEvent || p.deps.length === 0) continue;
+        if (p.isEvent || (!hmr && p.deps.length === 0)) continue;
         const wordIdx = Math.floor(propIdx / 30);
         const bitMask = 1 << (propIdx % 30);
         const dColName = `__hostDirty${wordIdx}`;

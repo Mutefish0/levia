@@ -32,7 +32,9 @@ export function compileProgram(
       hmr: Boolean(options?.hmr),
     },
   );
-  const optimized = optimizeProgram(flattened);
+  const optimized = optimizeProgram(flattened, {
+    hmr: Boolean(options?.hmr),
+  });
   const result = emitProgram(optimized, options);
 
   const tableManifest: TableManifestEntry[] = optimized.tables.map((t) => ({

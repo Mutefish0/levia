@@ -1,6 +1,7 @@
 import {
   flush,
   runWithMountScope,
+  setHmrPreservingHosts,
   setHostAdapter,
   type HostAdapter,
   type HostMountInfo,
@@ -709,15 +710,17 @@ export function render(
     unmounts = [];
   }
 
-  function mountCode(fn: () => unknown): void {
-    const fragment = doc.createDocumentFragment();
-    setDomRoot(fragment);
+  function mountCode(fn: () => unknown, directInContainer = false): void {
+    const mountTarget = directInContainer
+      ? container
+      : doc.createDocumentFragment();
+    setDomRoot(mountTarget);
     setDomContainer(container);
     try {
       const scope = runWithMountScope(fn, remount);
       unmounts = scope.unmounts;
-      if (fragment.firstChild !== null) {
-        container.appendChild(fragment);
+      if (!directInContainer && mountTarget.firstChild !== null) {
+        container.appendChild(mountTarget);
       }
       setDomRoot(container);
       flush();
@@ -730,12 +733,45 @@ export function render(
 
   function remount(nextCode: () => unknown, beforeMount?: () => void): void {
     if (disposed) return;
-    unmountCurrent();
-    beforeMount?.();
-    while (container.firstChild) {
-      container.removeChild(container.firstChild);
+    const activeEl =
+      typeof document !== "undefined" ? (document.activeElement as any) : null;
+    const hadFocus =
+      activeEl !== null &&
+      typeof container.contains === "function" &&
+      container.contains(activeEl);
+    const selStart =
+      hadFocus && typeof activeEl.selectionStart === "number"
+        ? activeEl.selectionStart
+        : null;
+    const selEnd =
+      hadFocus && typeof activeEl.selectionEnd === "number"
+        ? activeEl.selectionEnd
+        : null;
+
+    setHmrPreservingHosts(true);
+    try {
+      unmountCurrent();
+      beforeMount?.();
+    } finally {
+      setHmrPreservingHosts(false);
     }
-    mountCode(nextCode);
+
+    mountCode(nextCode, true);
+
+    if (hadFocus && activeEl.isConnected && document.activeElement !== activeEl) {
+      if (typeof activeEl.focus === "function") activeEl.focus();
+      if (
+        selStart !== null &&
+        selEnd !== null &&
+        typeof activeEl.setSelectionRange === "function"
+      ) {
+        try {
+          activeEl.setSelectionRange(selStart, selEnd);
+        } catch {
+          // Ignore inputs that don't support setSelectionRange (e.g. checkbox)
+        }
+      }
+    }
   }
 
   mountCode(code);

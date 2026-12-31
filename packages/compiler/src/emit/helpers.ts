@@ -395,40 +395,145 @@ export function emitHostCreateAst(
     return out;
   }
 
-  pushBackendCode(
-    backend
-      .emitCreateHost(backendCtx, {
-        targetVar: "__h",
-        tag: h.tag,
-        parentExpr: parentArg,
-        beforeExpr: beforeArg,
-        indent: "",
-        batchVar,
-      })
-      .join("\n"),
-    createLoc,
-    true,
-  );
+  const useHmrReuse = ctx.hmr && mode === "mount" && Boolean(h.stableHostKey);
+  if (useHmrReuse) {
+    const hmrTag = h.tag ?? "host";
+    let hmrParentExpr = parentArg;
+    if (hmrParentExpr === undefined) {
+      if (backend.name === "dom") {
+        backendCtx.addImport("@levia/dom", "getDomRoot as _$root");
+        hmrParentExpr = "_$root()";
+      } else {
+        hmrParentExpr = "null";
+      }
+    }
+    const hmrBeforeExpr = beforeArg ?? "null";
+    const createStmts = parseJsStmts(
+      backend
+        .emitCreateHost(backendCtx, {
+          targetVar: "__hmrNew",
+          tag: h.tag,
+          parentExpr: parentArg,
+          beforeExpr: beforeArg,
+          indent: "",
+          batchVar,
+        })
+        .join("\n"),
+    );
+    if (createLoc && createStmts.length > 0) {
+      createStmts[0] = Object.assign(createStmts[0], {
+        loc: { start: createLoc.start, end: createLoc.start },
+      });
+    }
+    out.push(
+      ...parseJsStmts(`
+        let __h;
+        let __hmrReused = false;
+        let __hmrPrevHost = null;
+        if (__hmrSnap) {
+          const __hh = __hmrSnap[${JSON.stringify(table.stableKey)}]?.hosts?.[${JSON.stringify(h.stableHostKey)}];
+          if (__hh && __hh.tag === ${JSON.stringify(hmrTag)} && __r < __hh.nodes.length && __hh.nodes[__r] && !__hh.claimed[__r]) {
+            __h = __hh.nodes[__r];
+            __hh.claimed[__r] = true;
+            __hmrReused = true;
+            __hmrPrevHost = __hh;
+          }
+        }
+      `),
+      b.ifStmt(
+        b.id("__hmrReused"),
+        parseJsStmts(
+          `hmrPlaceReusedHost(__h, ${hmrParentExpr}, ${hmrBeforeExpr}, __hmrCursors);`,
+        ),
+        [
+          ...createStmts,
+          b.exprStmt(b.assign(b.id("__h"), b.id("__hmrNew"))),
+          ...parseJsStmts(
+            `if (__hmrSnap) hmrPlaceReusedHost(__h, ${hmrParentExpr}, ${hmrBeforeExpr}, __hmrCursors);`,
+          ),
+        ],
+      ),
+    );
+  } else {
+    pushBackendCode(
+      backend
+        .emitCreateHost(backendCtx, {
+          targetVar: "__h",
+          tag: h.tag,
+          parentExpr: parentArg,
+          beforeExpr: beforeArg,
+          indent: "",
+          batchVar,
+        })
+        .join("\n"),
+      createLoc,
+      true,
+    );
+  }
   const clearWordMasks = new Map<string, number>();
+  const currentPropNames: string[] = [];
+  const currentEventNames: string[] = [];
   for (const p of h.props) {
     const expr = mode === "mount" ? p.mountCode : p.sysCode;
     const propAst = mode === "mount" ? p.mountAst : p.sysAst;
+    if (p.isEvent) {
+      currentEventNames.push(p.propName);
+    } else {
+      currentPropNames.push(p.propName);
+    }
     if (p.dynamicMeta) {
       const vName = `__v${p.dynamicMeta.propIdx}`;
       const valNode = propAst ? cloneAst(propAst) : stampLocTree(parseJsExpr(expr), p.loc);
       out.push(b.varDecl("const", vName, valNode, valNode.loc ?? p.loc));
       out.push(emitCommittedWriteAst(table, p.dynamicMeta, b.id(vName), p.loc));
-      pushBackendCode(
-        backend.emitSetProp(backendCtx, {
-          hostExpr: "__h",
-          tag: h.tag,
-          propName: p.propName,
-          valueExpr: vName,
-          isEvent: p.isEvent,
-          phase: "mount",
-        }),
-        p.loc,
-      );
+      if (useHmrReuse) {
+        const updateStmts = parseJsStmts(
+          backend.emitSetProp(backendCtx, {
+            hostExpr: "__h",
+            tag: h.tag,
+            propName: p.propName,
+            valueExpr: vName,
+            isEvent: p.isEvent,
+            phase: "update",
+          }),
+        );
+        const mountStmts = parseJsStmts(
+          backend.emitSetProp(backendCtx, {
+            hostExpr: "__h",
+            tag: h.tag,
+            propName: p.propName,
+            valueExpr: vName,
+            isEvent: p.isEvent,
+            phase: "mount",
+          }),
+        );
+        out.push(
+          b.ifStmt(
+            b.id("__hmrReused"),
+            [
+              b.ifStmt(
+                parseJsExpr(
+                  `!__hmrPrevHost.props || !(${JSON.stringify(p.propName)} in __hmrPrevHost.props) || __hmrPrevHost.props[${JSON.stringify(p.propName)}][__r] !== ${vName}`,
+                ),
+                updateStmts,
+              ),
+            ],
+            mountStmts,
+          ),
+        );
+      } else {
+        pushBackendCode(
+          backend.emitSetProp(backendCtx, {
+            hostExpr: "__h",
+            tag: h.tag,
+            propName: p.propName,
+            valueExpr: vName,
+            isEvent: p.isEvent,
+            phase: "mount",
+          }),
+          p.loc,
+        );
+      }
       clearWordMasks.set(
         p.dynamicMeta.dirtyColName,
         (clearWordMasks.get(p.dynamicMeta.dirtyColName) ?? 0) | p.dynamicMeta.bitMask,
@@ -448,6 +553,29 @@ export function emitHostCreateAst(
         p.loc,
       );
     }
+  }
+  if (useHmrReuse) {
+    const keepPropCond =
+      currentPropNames.length > 0
+        ? currentPropNames.map((k) => `__pk !== ${JSON.stringify(k)}`).join(" && ")
+        : "true";
+    const keepEventCond =
+      currentEventNames.length > 0
+        ? currentEventNames.map((k) => `__ek !== ${JSON.stringify(k)}`).join(" && ")
+        : "true";
+    out.push(
+      ...parseJsStmts(`
+        if (__hmrReused && __hmrPrevHost) {
+          for (const __pk in __hmrPrevHost.props) {
+            if (${keepPropCond}) hmrClearHostProp(__h, __pk);
+          }
+          for (let __ei = 0; __ei < __hmrPrevHost.events.length; __ei++) {
+            const __ek = __hmrPrevHost.events[__ei];
+            if (${keepEventCond}) hmrClearHostProp(__h, __ek);
+          }
+        }
+      `),
+    );
   }
   for (const [dCol, mask] of clearWordMasks) {
     out.push(
