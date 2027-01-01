@@ -269,8 +269,8 @@ export function levia(options: LeviaPluginOptions = {}): Plugin {
         return;
       }
 
-      const affectedModules = new Set<ModuleNode>(ctx.modules);
-      let addedEntryModule = false;
+      const entryModules = new Set<ModuleNode>();
+      let hasExternalEntry = false;
 
       for (const entryFile of affectedEntries) {
         if (entryFile === changedFile) continue;
@@ -278,13 +278,15 @@ export function levia(options: LeviaPluginOptions = {}): Plugin {
         if (!entryMods) continue;
         for (const mod of entryMods) {
           ctx.server.moduleGraph.invalidateModule(mod);
-          affectedModules.add(mod);
-          addedEntryModule = true;
+          entryModules.add(mod);
+          hasExternalEntry = true;
         }
       }
 
-      if (addedEntryModule) {
-        return Array.from(affectedModules);
+      if (hasExternalEntry) {
+        // Only propagate to self-accepting Levia entry modules (not the child file itself,
+        // which has no import.meta.hot.accept and would trigger a full-page reload on error).
+        return Array.from(entryModules);
       }
       return;
     },

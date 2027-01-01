@@ -9,10 +9,10 @@ import { useMemo, useState } from "levia-js";
 import { render } from "@levia/dom";
 
 function Counter() {
-  const [count, setCount] = useState<number>(0);
+  const [count, setCount] = useState(0);
 
   // Reactive dependencies are tracked automatically at compile time.
-  const doubled = useMemo<number>(() => count * 2);
+  const doubled = useMemo(() => count * 2);
 
   return <button onClick={() => setCount(count + 1)}>{doubled}</button>;
 }
@@ -126,5 +126,4 @@ Because Levia compiles your component tree ahead-of-time into flat columnar tabl
 - **No early returns in components** — Components must have a single top-level `return` statement.
 - **Recursive components are not yet supported** — Static compile-time table flattening currently requires an acyclic component graph (self-referencing tables are planned).
 - **Dynamic lists use `useList` + `<List>`** — Instead of calling `.map()` on a state array, declare dynamic collections with `useList()` and render them with `<List of={...}>`.
-- **Explicit type annotations on `useState` / `useMemo`** — Provide explicit generic types (`useState<number>(0)`, `useMemo<number>(...)`) so the compiler can allocate the right typed-array column.
 - **No dynamic JSX** — JSX compiles ahead-of-time into static table structures rather than runtime VNodes. Dynamic component tags (`const Tag = ...; <Tag />`) and constructing or passing JSX as runtime values (`let el = <div />; if (cond) el = ...`) are not supported.

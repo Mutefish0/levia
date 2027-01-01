@@ -30,6 +30,24 @@ export type RecordValue = {
 
 export type StateValue = ScalarValue | object;
 
+type WidenScalar<T> = T extends boolean
+  ? boolean
+  : T extends number
+    ? number
+    : T extends string
+      ? string
+      : T extends bigint
+        ? bigint
+        : T;
+
+export type WidenStateValue<T extends StateValue> = [T] extends [ScalarValue]
+  ? WidenScalar<T>
+  : {
+      -readonly [K in keyof T]: T[K] extends ScalarValue
+        ? WidenScalar<T[K]>
+        : T[K];
+    };
+
 /**
  * 校验类型 T 是否为合法的 useState 值类型：标量或 1 层扁平记录对象
  * （禁止 2 层嵌套对象、数组、函数、空对象；同时兼容 type 与 interface）。
@@ -135,7 +153,7 @@ export interface ListController<T extends ListItemConstraint>
  */
 export function useState<T extends StateValue>(
   _initialValue: ValidStateValue<T>,
-): [Reactive<T>, StateSetter<T>] {
+): [Reactive<WidenStateValue<T>>, StateSetter<WidenStateValue<T>>] {
   throw new Error(
     "[Levia] useState<T>() is a compile-time primitive and must be compiled by @levia/compiler.",
   );
@@ -146,7 +164,7 @@ export function useState<T extends StateValue>(
  */
 export function useMemo<T extends StateValue>(
   _fn: () => ValidStateValue<T>,
-): Reactive<T> {
+): Reactive<WidenStateValue<T>> {
   throw new Error(
     "[Levia] useMemo<T>() is a compile-time primitive and must be compiled by @levia/compiler.",
   );

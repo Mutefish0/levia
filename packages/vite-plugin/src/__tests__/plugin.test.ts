@@ -229,7 +229,7 @@ describe("@levia/vite-plugin", () => {
     } as unknown as HmrContext);
 
     expect(invalidateModule).toHaveBeenCalledWith(entryMod);
-    expect(hmrResult).toEqual([childMod, entryMod]);
+    expect(hmrResult).toEqual([entryMod]);
 
     // Re-transforming App.tsx now picks up the updated Child.tsx (cache evicted)
     const second = callTransform(

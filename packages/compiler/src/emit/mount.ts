@@ -661,7 +661,10 @@ export function emitMountAndExports(ctx: EmitContext): void {
         }
         if (import.meta.hot) {
           import.meta.hot.accept((__nextMod) => {
-            if (!__nextMod || !__nextMod.__levia_hmr_apply) {
+            if (!__nextMod) {
+              return;
+            }
+            if (!__nextMod.__levia_hmr_apply) {
               import.meta.hot.invalidate();
               return;
             }

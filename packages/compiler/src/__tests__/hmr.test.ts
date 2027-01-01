@@ -439,4 +439,58 @@ describe("Levia Dev HMR: State Preservation, Init-Signature Reset & DOM Host Reu
     v3.App_dispose();
     expect(logs).toEqual(["dispose:ws-v3"]);
   });
+
+  it("does not invalidate/reload when HMR receives undefined (syntax error), preserving state for recovery", () => {
+    const src = `
+      import { useState, type i32 } from "levia-js";
+      export function App() {
+        const [n, setN] = useState<i32>(1);
+        return <div data-n={n} onInc={() => setN((x) => x + 1)} />;
+      }
+    `;
+    const { code } = compile(src, "RecoverHmr.tsx", {
+      partitionHeuristic: createDevPartitionHeuristic(),
+      hmr: true,
+    });
+
+    let acceptCb: ((next: any) => void) | undefined;
+    let invalidated = false;
+    const fakeHot = {
+      accept(cb: (next: any) => void) {
+        acceptCb = cb;
+      },
+      invalidate() {
+        invalidated = true;
+      },
+    };
+    const names = Array.from(
+      code.matchAll(/export (?:const|function) (\w+)/g),
+      (m) => m[1],
+    );
+    const js = code
+      .replace(/^import ([\s\S]*?) from ["']levia-js["'];/m, "const $1 = rt;")
+      .replace(/\bimport\.meta\.hot\b/g, "__hot")
+      .replace(/export /g, "");
+    const v1 = new Function("rt", "__hot", js + "\nreturn {" + names.join(",") + "}")(
+      runtime,
+      fakeHot,
+    );
+
+    const root = v1.App();
+    root.props.onInc();
+    root.props.onInc();
+    runtime.flush();
+    expect(v1.App_Table.cols.n[0]).toBe(3);
+
+    // Simulate syntax error: Vite invokes accept callback with undefined
+    expect(acceptCb).toBeDefined();
+    acceptCb!(undefined);
+    expect(invalidated).toBe(false);
+    // Live state is completely preserved!
+    expect(v1.App_Table.cols.n[0]).toBe(3);
+
+    v1.App_unmount(0);
+    runtime.flush();
+    v1.App_dispose();
+  });
 });

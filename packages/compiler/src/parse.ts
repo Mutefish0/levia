@@ -120,6 +120,215 @@ function unwrapParens(node: any): any {
   return cur;
 }
 
+const NUMERIC_ATOMIC_TYPES = new Set<AtomicType>([
+  "i8",
+  "u8",
+  "i32",
+  "u32",
+  "f32",
+  "f64",
+]);
+
+interface InferTypeEnv {
+  scalarEnv: ReadonlyMap<string, AtomicType>;
+  recordEnv: ReadonlyMap<string, readonly RecordFieldIR[]>;
+  propsParam: string | undefined;
+  propTypes: Record<string, PropTypeInfo> | undefined;
+}
+
+function unifyInferredScalars(
+  a: AtomicType | null,
+  b: AtomicType | null,
+): AtomicType | null {
+  if (!a || !b) return null;
+  if (a === b) return a;
+  if (NUMERIC_ATOMIC_TYPES.has(a) && NUMERIC_ATOMIC_TYPES.has(b)) return "f64";
+  return null;
+}
+
+function inferScalarTypeFromAst(
+  node: any,
+  env: InferTypeEnv,
+): AtomicType | null {
+  let cur = unwrapParens(node);
+  if (!cur) return null;
+  if (cur.type === "TSAsExpression" || cur.type === "TSSatisfiesExpression") {
+    const ann = resolveAtomicTypeNode(cur.typeAnnotation);
+    if (ann) return ann;
+    return inferScalarTypeFromAst(cur.expression, env);
+  }
+  if (cur.type === "TSNonNullExpression") {
+    return inferScalarTypeFromAst(cur.expression, env);
+  }
+  if (cur.type === "Literal") {
+    if (typeof cur.value === "number") return "f64";
+    if (typeof cur.value === "string") return "string";
+    if (typeof cur.value === "boolean") return "bool";
+    if (typeof cur.value === "bigint") return "i64";
+    return null;
+  }
+  if (cur.type === "TemplateLiteral") {
+    return "string";
+  }
+  if (cur.type === "Identifier") {
+    return env.scalarEnv.get(cur.name) ?? null;
+  }
+  if (
+    cur.type === "MemberExpression" &&
+    !cur.computed &&
+    cur.property?.type === "Identifier"
+  ) {
+    const propName: string = cur.property.name;
+    const obj = unwrapParens(cur.object);
+    if (obj?.type === "Identifier") {
+      if (obj.name === "Math") return "f64";
+      if (env.propsParam && obj.name === env.propsParam) {
+        return env.propTypes?.[propName]?.scalarType ?? null;
+      }
+      const rec = env.recordEnv.get(obj.name);
+      if (rec) {
+        return rec.find((f) => f.name === propName)?.type ?? null;
+      }
+    }
+    if (
+      obj?.type === "MemberExpression" &&
+      !obj.computed &&
+      obj.object?.type === "Identifier" &&
+      obj.property?.type === "Identifier" &&
+      env.propsParam &&
+      obj.object.name === env.propsParam
+    ) {
+      const recFields = env.propTypes?.[obj.property.name]?.recordFields;
+      if (recFields) {
+        return recFields.find((f) => f.name === propName)?.type ?? null;
+      }
+    }
+    return null;
+  }
+  if (cur.type === "UnaryExpression") {
+    if (cur.operator === "!") return "bool";
+    if (cur.operator === "typeof") return "string";
+    if (cur.operator === "-" || cur.operator === "+" || cur.operator === "~") {
+      const inner = inferScalarTypeFromAst(cur.argument, env);
+      if (inner === "i64" || inner === "u64") return inner;
+      return "f64";
+    }
+    return null;
+  }
+  if (cur.type === "BinaryExpression") {
+    const op: string = cur.operator;
+    if (
+      op === "===" ||
+      op === "!==" ||
+      op === "==" ||
+      op === "!=" ||
+      op === "<" ||
+      op === "<=" ||
+      op === ">" ||
+      op === ">="
+    ) {
+      return "bool";
+    }
+    if (
+      op === "-" ||
+      op === "*" ||
+      op === "/" ||
+      op === "%" ||
+      op === "**" ||
+      op === "|" ||
+      op === "&" ||
+      op === "^" ||
+      op === "<<" ||
+      op === ">>" ||
+      op === ">>>"
+    ) {
+      const lt = inferScalarTypeFromAst(cur.left, env);
+      const rt = inferScalarTypeFromAst(cur.right, env);
+      if (lt === "i64" || rt === "i64") return "i64";
+      if (lt === "u64" || rt === "u64") return "u64";
+      return "f64";
+    }
+    if (op === "+") {
+      const lt = inferScalarTypeFromAst(cur.left, env);
+      const rt = inferScalarTypeFromAst(cur.right, env);
+      if (lt === "string" || rt === "string") return "string";
+      if (lt && rt && NUMERIC_ATOMIC_TYPES.has(lt) && NUMERIC_ATOMIC_TYPES.has(rt)) {
+        return "f64";
+      }
+      if (lt === "i64" && rt === "i64") return "i64";
+      if (lt === "u64" && rt === "u64") return "u64";
+      return null;
+    }
+    return null;
+  }
+  if (cur.type === "LogicalExpression") {
+    const lt = inferScalarTypeFromAst(cur.left, env);
+    const rt = inferScalarTypeFromAst(cur.right, env);
+    return unifyInferredScalars(lt, rt);
+  }
+  if (cur.type === "ConditionalExpression") {
+    const ct = inferScalarTypeFromAst(cur.consequent, env);
+    const at = inferScalarTypeFromAst(cur.alternate, env);
+    return unifyInferredScalars(ct, at);
+  }
+  if (cur.type === "CallExpression") {
+    const callee = unwrapParens(cur.callee);
+    if (
+      callee?.type === "MemberExpression" &&
+      !callee.computed &&
+      callee.object?.type === "Identifier" &&
+      callee.object.name === "Math"
+    ) {
+      return "f64";
+    }
+    if (callee?.type === "Identifier") {
+      if (callee.name === "String") return "string";
+      if (callee.name === "Number") return "f64";
+      if (callee.name === "Boolean") return "bool";
+    }
+    return null;
+  }
+  return null;
+}
+
+function inferRecordFieldsFromAst(
+  node: any,
+  env: InferTypeEnv,
+): RecordFieldIR[] | null {
+  const cur = unwrapParens(node);
+  if (!cur) return null;
+  if (cur.type === "Identifier") {
+    const rec = env.recordEnv.get(cur.name);
+    return rec ? [...rec] : null;
+  }
+  if (
+    cur.type === "MemberExpression" &&
+    !cur.computed &&
+    cur.object?.type === "Identifier" &&
+    cur.property?.type === "Identifier" &&
+    env.propsParam &&
+    cur.object.name === env.propsParam
+  ) {
+    const rec = env.propTypes?.[cur.property.name]?.recordFields;
+    return rec ? [...rec] : null;
+  }
+  if (cur.type === "ObjectExpression") {
+    const props: any[] = cur.properties ?? [];
+    if (props.length === 0) return null;
+    const fields: RecordFieldIR[] = [];
+    for (const p of props) {
+      if (p.type !== "Property" || p.computed || p.key?.type !== "Identifier") {
+        return null;
+      }
+      const fType = inferScalarTypeFromAst(p.value, env);
+      if (!fType) return null;
+      fields.push({ name: p.key.name, type: fType });
+    }
+    return fields;
+  }
+  return null;
+}
+
 function isJsxNode(node: any): boolean {
   const cur = unwrapParens(node);
   return cur?.type === "JSXElement" || cur?.type === "JSXFragment";
@@ -1567,13 +1776,65 @@ function parseComponentFunction(
               );
             }
             const typeArgs: any[] = initExpr.typeArguments?.params ?? [];
-            if (typeArgs.length !== 1) {
+            const buildInferEnv = (): InferTypeEnv => {
+              const scalarEnv = new Map<string, AtomicType>();
+              const recordEnv = new Map<string, readonly RecordFieldIR[]>();
+              if (propsDestructured && propTypes) {
+                for (const [localName, propKey] of Object.entries(propsDestructured)) {
+                  const pt = propTypes[propKey];
+                  if (pt?.scalarType) scalarEnv.set(localName, pt.scalarType);
+                  if (pt?.recordFields) recordEnv.set(localName, pt.recordFields);
+                }
+              }
+              for (const a of atomics) scalarEnv.set(a.name, a.type);
+              for (const r of records) recordEnv.set(r.name, r.fields);
+              for (const m of memos) {
+                if (m.type) scalarEnv.set(m.name, m.type);
+                if (m.fields) recordEnv.set(m.name, m.fields);
+              }
+              return { scalarEnv, recordEnv, propsParam, propTypes };
+            };
+
+            let scalarType: AtomicType | null = null;
+            let inferredFields: RecordFieldIR[] | null = null;
+            if (typeArgs.length === 1) {
+              const typeArg = typeArgs[0];
+              scalarType = resolveAtomicTypeNode(typeArg) ?? null;
+              if (!scalarType) {
+                inferredFields = extractRecordFields(
+                  typeArg,
+                  source,
+                  types,
+                  "useState()",
+                );
+                if (!inferredFields) {
+                  const got =
+                    typeArg?.type === "TSTypeReference" &&
+                    typeArg.typeName?.type === "Identifier"
+                      ? typeArg.typeName.name
+                      : slice(source, typeArg);
+                  throw new Error(
+                    `[Levia] Unsupported type "${got}" in useState(). Expected a scalar type (${[...VALID_ATOMIC_TYPES].join(", ")}, number, boolean, string) or a 1-level flat record object.`,
+                  );
+                }
+              }
+            } else if (typeArgs.length === 0) {
+              const env = buildInferEnv();
+              scalarType = inferScalarTypeFromAst(initExpr.arguments[0], env);
+              if (!scalarType) {
+                inferredFields = inferRecordFieldsFromAst(initExpr.arguments[0], env);
+              }
+              if (!scalarType && !inferredFields) {
+                throw new Error(
+                  `[Levia] Could not infer type for useState(${slice(source, initExpr.arguments[0])}). Pass an explicit generic argument, e.g. useState<number>(...) or useState<{ x: number }>(...).`,
+                );
+              }
+            } else {
               throw new Error(
-                `[Levia] useState() requires an explicit scalar or 1-level record generic argument, e.g. useState<f32>(0) or useState<{ x: number }>({ x: 0 }).`,
+                `[Levia] useState() accepts at most 1 generic argument.`,
               );
             }
-            const typeArg = typeArgs[0];
-            const scalarType = resolveAtomicTypeNode(typeArg);
+
             if (scalarType) {
               init.push({ kind: "atomic", index: atomics.length });
               atomics.push({
@@ -1584,28 +1845,12 @@ function parseComponentFunction(
                 initAst: stripTsFromAst(initExpr.arguments[0]),
                 loc: locOf(initExpr),
               });
-            } else {
-              const fields = extractRecordFields(
-                typeArg,
-                source,
-                types,
-                "useState()",
-              );
-              if (!fields) {
-                const got =
-                  typeArg?.type === "TSTypeReference" &&
-                  typeArg.typeName?.type === "Identifier"
-                    ? typeArg.typeName.name
-                    : slice(source, typeArg);
-                throw new Error(
-                  `[Levia] Unsupported type "${got}" in useState(). Expected a scalar type (${[...VALID_ATOMIC_TYPES].join(", ")}, number, boolean, string) or a 1-level flat record object.`,
-                );
-              }
+            } else if (inferredFields) {
               init.push({ kind: "record", index: records.length });
               records.push({
                 name: elems[0].name,
                 ...(setterName ? { setterName } : {}),
-                fields,
+                fields: inferredFields,
                 initExpr: slice(source, initExpr.arguments[0]),
                 initAst: stripTsFromAst(initExpr.arguments[0]),
                 loc: locOf(initExpr),
@@ -1627,48 +1872,88 @@ function parseComponentFunction(
               );
             }
             const typeArgs: any[] = initExpr.typeArguments?.params ?? [];
-            if (typeArgs.length !== 1) {
-              throw new Error(
-                `[Levia] useMemo() requires an explicit scalar or 1-level record generic argument, e.g. useMemo<f32>(() => ...) or useMemo<{ x: number }>(() => ...).`,
-              );
-            }
-            const typeArg = typeArgs[0];
-            const scalarType = resolveAtomicTypeNode(typeArg);
-            init.push({ kind: "memo", index: memos.length });
+            const memoExpr = extractFunctionExpr(initExpr.arguments[0], source);
+            const memoExprAst = extractFunctionExprAst(initExpr.arguments[0]);
             const memoLoc =
               getCallbackInnerLoc(initExpr.arguments[0], lineIndex) ??
               locOf(initExpr);
+
+            let scalarType: AtomicType | null = null;
+            let inferredFields: RecordFieldIR[] | null = null;
+            if (typeArgs.length === 1) {
+              const typeArg = typeArgs[0];
+              scalarType = resolveAtomicTypeNode(typeArg) ?? null;
+              if (!scalarType) {
+                inferredFields = extractRecordFields(
+                  typeArg,
+                  source,
+                  types,
+                  "useMemo()",
+                );
+                if (!inferredFields) {
+                  const got =
+                    typeArg?.type === "TSTypeReference" &&
+                    typeArg.typeName?.type === "Identifier"
+                      ? typeArg.typeName.name
+                      : slice(source, typeArg);
+                  throw new Error(
+                    `[Levia] Unsupported type "${got}" in useMemo(). Expected a scalar type (${[...VALID_ATOMIC_TYPES].join(", ")}, number, boolean, string) or a 1-level flat record object.`,
+                  );
+                }
+              }
+            } else if (typeArgs.length === 0) {
+              const scalarEnv = new Map<string, AtomicType>();
+              const recordEnv = new Map<string, readonly RecordFieldIR[]>();
+              if (propsDestructured && propTypes) {
+                for (const [localName, propKey] of Object.entries(propsDestructured)) {
+                  const pt = propTypes[propKey];
+                  if (pt?.scalarType) scalarEnv.set(localName, pt.scalarType);
+                  if (pt?.recordFields) recordEnv.set(localName, pt.recordFields);
+                }
+              }
+              for (const a of atomics) scalarEnv.set(a.name, a.type);
+              for (const r of records) recordEnv.set(r.name, r.fields);
+              for (const m of memos) {
+                if (m.type) scalarEnv.set(m.name, m.type);
+                if (m.fields) recordEnv.set(m.name, m.fields);
+              }
+              const env: InferTypeEnv = {
+                scalarEnv,
+                recordEnv,
+                propsParam,
+                propTypes,
+              };
+              scalarType = inferScalarTypeFromAst(memoExprAst, env);
+              if (!scalarType) {
+                inferredFields = inferRecordFieldsFromAst(memoExprAst, env);
+              }
+              if (!scalarType && !inferredFields) {
+                throw new Error(
+                  `[Levia] Could not infer return type for useMemo(() => ${memoExpr}). Pass an explicit generic argument, e.g. useMemo<number>(() => ...).`,
+                );
+              }
+            } else {
+              throw new Error(
+                `[Levia] useMemo() accepts at most 1 generic argument.`,
+              );
+            }
+
+            init.push({ kind: "memo", index: memos.length });
             if (scalarType) {
               memos.push({
                 name: decl.id.name,
                 type: scalarType,
-                expr: extractFunctionExpr(initExpr.arguments[0], source),
-                exprAst: extractFunctionExprAst(initExpr.arguments[0]),
+                expr: memoExpr,
+                exprAst: memoExprAst,
                 deps: [],
                 loc: memoLoc,
               });
-            } else {
-              const fields = extractRecordFields(
-                typeArg,
-                source,
-                types,
-                "useMemo()",
-              );
-              if (!fields) {
-                const got =
-                  typeArg?.type === "TSTypeReference" &&
-                  typeArg.typeName?.type === "Identifier"
-                    ? typeArg.typeName.name
-                    : slice(source, typeArg);
-                throw new Error(
-                  `[Levia] Unsupported type "${got}" in useMemo(). Expected a scalar type (${[...VALID_ATOMIC_TYPES].join(", ")}, number, boolean, string) or a 1-level flat record object.`,
-                );
-              }
+            } else if (inferredFields) {
               memos.push({
                 name: decl.id.name,
-                fields,
-                expr: extractFunctionExpr(initExpr.arguments[0], source),
-                exprAst: extractFunctionExprAst(initExpr.arguments[0]),
+                fields: inferredFields,
+                expr: memoExpr,
+                exprAst: memoExprAst,
                 deps: [],
                 loc: memoLoc,
               });
