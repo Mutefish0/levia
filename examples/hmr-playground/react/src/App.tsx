@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChildCounter } from "./ChildCounter.tsx";
 
 export function App() {
@@ -12,6 +12,26 @@ export function App() {
   ]);
 
   const doubled = useMemo(() => count * multiplier, [count, multiplier]);
+
+  // 对比：改这个 useEffect 内部的 log 文案保存，React 不会重跑（除非 count 变或 hook 签名变）
+  useEffect(() => {
+    console.log("[React useEffect] count =", count);
+  }, [count]);
+
+  const connRef = useRef<{ id: number; createdAt: string } | null>(null);
+  if (!connRef.current) {
+    connRef.current = {
+      id: Math.floor(Math.random() * 10000),
+      createdAt: new Date().toLocaleTimeString(),
+    };
+  }
+  const conn = connRef.current;
+  useEffect(() => {
+    console.log("[React resource] CREATE conn #" + conn.id);
+    return () => {
+      console.log("[React resource] DISPOSE conn #" + conn.id);
+    };
+  }, [conn]);
 
   return (
     <div className="app-card">
@@ -61,6 +81,13 @@ export function App() {
             </li>
           ))}
         </ul>
+      </div>
+
+      <div className="block">
+        <h3>Resource &amp; Effect (打开 Console 观察)</h3>
+        <div>
+          conn = <strong>#{conn.id}</strong> (created at <strong>{conn.createdAt}</strong>)
+        </div>
       </div>
 
       <div className="block">

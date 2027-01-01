@@ -1,5 +1,5 @@
 /** @jsxImportSource @levia/dom */
-import { List, useList, useMemo, useState } from "levia-js";
+import { List, useEffect, useList, useMemo, useResource, useState } from "levia-js";
 import { ChildCounter } from "./ChildCounter.tsx";
 
 export function App() {
@@ -10,6 +10,23 @@ export function App() {
   const items = useList<{ label: string; value: number }>([{ label: "Alpha", value: 10 }]);
 
   const doubled = useMemo<number>(() => count * multiplier);
+
+  // 1. 改其他文案/样式保存：这个 useEffect 不会重跑；改这里面的 log 文案保存：立刻重跑！
+  useEffect(() => {
+    console.log("[Levia useEffect] count =", count);
+  }, [count]);
+
+  // 2. 改其他文案/样式保存：conn.id 不变、零 DISPOSE/CREATE；改 create 内部逻辑保存：旧资源 DISPOSE、新资源 CREATE！
+  const conn = useResource(
+    () => {
+      const id = Math.floor(Math.random() * 1000);
+      console.log("[Levia useResource] CREATE conn #" + id);
+      return { id, createdAt: new Date().toLocaleTimeString() };
+    },
+    (c) => {
+      console.log("[Levia useResource] DISPOSE conn #" + c.id);
+    },
+  );
 
   return (
     <div className="app-card">
@@ -58,6 +75,13 @@ export function App() {
             )}
           </List>
         </ul>
+      </div>
+
+      <div className="block">
+        <h3>Resource &amp; Effect (打开 Console 观察)</h3>
+        <div>
+          conn = <strong>#{conn.id}</strong> (created at <strong>{conn.createdAt}</strong>)
+        </div>
       </div>
 
       <div className="block">

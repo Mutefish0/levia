@@ -141,6 +141,7 @@ export function createFlattenContext(
       stableListCols: [],
       hmrStateBindings: [],
       hmrListBindings: [],
+      hmrEffectBindings: [],
       isLoop: opts.isLoop,
       parentTableIdx: opts.parentTableIdx,
       listColName: opts.listColName,

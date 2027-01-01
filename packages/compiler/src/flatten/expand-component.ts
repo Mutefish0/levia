@@ -13,6 +13,8 @@ import { buildCallGraph, traceCallChain } from "../call-graph.js";
 import {
   coerceExpr,
   coerceExprAst,
+  formatColRead,
+  makeRowAccessExpr,
   type ColumnRef,
   type FlattenedBranch,
   type FlattenedHookStep,
@@ -1111,7 +1113,60 @@ export function expandComponent(
       effectAnalyzed.set(step.index, hookStep);
       initialSeg.hookSteps.push(hookStep);
 
-      addInitStmt(initialSeg, guard, b.block(cloneAst(mountRes.stmts)));
+      if (ctx.hmr) {
+        const effKey = `${relPrefix}eff#${step.index}`;
+        const effAstForSig =
+          eff.bodyAst ?? parseSnippetWithOxc(eff.body, "body").ast;
+        const bodySig = printExpr(cloneAst(effAstForSig));
+        const depAccessors = deps.map((d) =>
+          formatColRead(
+            makeRowAccessExpr(
+              tables,
+              d.tableIdx,
+              table.index,
+              d.colName,
+              "__r",
+              "__id",
+              false,
+            ),
+            d.type,
+          ),
+        );
+        table.hmrEffectBindings.push({
+          logicalKey: effKey,
+          bodySig,
+          depAccessors,
+        });
+        const depChecks = depAccessors
+          .map((acc, idx) => `Object.is(__hd[${idx}], ${acc})`)
+          .join(" && ");
+        const condExpr =
+          depChecks.length > 0
+            ? `__hd && __hd.length === ${depAccessors.length} && ${depChecks}`
+            : `__hd && __hd.length === 0`;
+        addInitStmt(
+          initialSeg,
+          guard,
+          b.block([
+            ...parseJsStmts(`
+              let __hmrSkipEff = false;
+              if (__hmrSnap) {
+                const __he = __hmrSnap[${JSON.stringify(table.stableKey)}]?.effects?.[${JSON.stringify(effKey)}];
+                if (__he && __he.bodySig === ${JSON.stringify(bodySig)} && __r < __he.deps.length) {
+                  const __hd = __he.deps[__r];
+                  if (${condExpr}) __hmrSkipEff = true;
+                }
+              }
+            `),
+            b.ifStmt(
+              b.unary("!", b.id("__hmrSkipEff")),
+              cloneAst(mountRes.stmts),
+            ),
+          ]),
+        );
+      } else {
+        addInitStmt(initialSeg, guard, b.block(cloneAst(mountRes.stmts)));
+      }
     } else if (step.kind === "resource") {
       const r = comp.resources![step.index];
       const createRes = rewriteInScope(ctx, r.createCode, r.createKind, scope, {
@@ -1124,6 +1179,29 @@ export function expandComponent(
         directMountLocals,
         localJsPrefix: prefix,
       });
+
+      const createTrace = traceCallChain(
+        r.createCode,
+        r.createKind,
+        callGraph,
+        allReactiveNames,
+        allListNames,
+        allSetterMap,
+      );
+      let createCallsMutatingProp = false;
+      if (comp.propsParam) {
+        const mutatingPropKeys = new Set<string>();
+        for (const [pKey, binding] of propBindings) {
+          if (binding.mutatesState) mutatingPropKeys.add(pKey);
+        }
+        createCallsMutatingProp = Boolean(
+          findMemberCall(r.createCode, comp.propsParam, mutatingPropKeys),
+        );
+      }
+      const recreateOnHmr =
+        createTrace.setterViolations.length > 0 ||
+        createTrace.listViolations.length > 0 ||
+        createCallsMutatingProp;
 
       const disposeTrace = traceCallChain(
         r.disposeBody,
@@ -1184,6 +1262,22 @@ export function expandComponent(
         ...(r.disposeAst ? { sourceAst: r.disposeAst } : {}),
       });
 
+      const stableResKey = `${relPrefix}res#${step.index}`;
+      const createSig = ctx.hmr
+        ? printExpr(
+            cloneAst(
+              r.createAst ?? parseSnippetWithOxc(r.createCode, r.createKind).ast,
+            ),
+          )
+        : undefined;
+      const disposeSig = ctx.hmr
+        ? printExpr(
+            cloneAst(
+              r.disposeAst ?? parseSnippetWithOxc(r.disposeBody, "body").ast,
+            ),
+          )
+        : undefined;
+
       const fr: FlattenedResource = {
         resIdx,
         colName: resCol,
@@ -1192,6 +1286,10 @@ export function expandComponent(
         disposeCode: disposeRes.code,
         disposeStmts: disposeRes.stmts,
         disposeUsesId: disposeRes.usesId,
+        stableResKey,
+        ...(createSig !== undefined ? { createSig } : {}),
+        ...(disposeSig !== undefined ? { disposeSig } : {}),
+        recreateOnHmr,
       };
       table.resources.push(fr);
       initialSeg.resources.push(fr);
@@ -1200,11 +1298,32 @@ export function expandComponent(
         r.createKind === "body"
           ? `(() => { ${createRes.code} })()`
           : createRes.code;
-      addInitLine(
-        initialSeg,
-        guard,
-        `${table.archVar}.cols.${resCol}[__r] = ${createInitExpr};`,
-      );
+      if (ctx.hmr && !recreateOnHmr) {
+        addInitLine(
+          initialSeg,
+          guard,
+          `{
+            let __hmrResReused = false;
+            if (__hmrSnap) {
+              const __hr = __hmrSnap[${JSON.stringify(table.stableKey)}]?.resources?.[${JSON.stringify(stableResKey)}];
+              if (__hr && __hr.createSig === ${JSON.stringify(createSig)} && __hr.disposeSig === ${JSON.stringify(disposeSig)} && __r < __hr.values.length && __hr.alive[__r] && !__hr.claimed[__r]) {
+                ${table.archVar}.cols.${resCol}[__r] = __hr.values[__r];
+                __hr.claimed[__r] = true;
+                __hmrResReused = true;
+              }
+            }
+            if (!__hmrResReused) {
+              ${table.archVar}.cols.${resCol}[__r] = ${createInitExpr};
+            }
+          }`,
+        );
+      } else {
+        addInitLine(
+          initialSeg,
+          guard,
+          `${table.archVar}.cols.${resCol}[__r] = ${createInitExpr};`,
+        );
+      }
       addInitLine(
         initialSeg,
         guard,

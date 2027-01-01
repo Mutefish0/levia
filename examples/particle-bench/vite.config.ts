@@ -1,4 +1,3 @@
-import path from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import solidPlugin from "vite-plugin-solid";
@@ -22,13 +21,4 @@ export default defineConfig({
       include: ["**/solid/**/*.tsx"],
     }),
   ],
-  resolve: {
-    alias: {
-      "levia-js": path.resolve(
-        __dirname,
-        "../../packages/runtime/src/index.ts",
-      ),
-      "@levia/dom": path.resolve(__dirname, "../../packages/dom/src/index.ts"),
-    },
-  },
 });

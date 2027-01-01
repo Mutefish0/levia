@@ -134,6 +134,13 @@ export interface FlattenedResource {
   disposeCode: string;
   disposeStmts?: AstNode[];
   disposeUsesId: boolean;
+  /** Deterministic key for HMR resource matching, e.g. "res#0" or "Inner#0.res#0" */
+  stableResKey?: string;
+  /** Normalized create/dispose AST signatures for HMR reuse validation */
+  createSig?: string;
+  disposeSig?: string;
+  /** True when create() mutates reactive state/lists (must recreate on HMR) */
+  recreateOnHmr?: boolean;
 }
 
 export interface TableSpec {
@@ -164,6 +171,12 @@ export interface TableSpec {
     logicalKey: string;
     colName: string;
     initSig: string;
+  }>;
+  /** Per-effect HMR bindings (logicalKey -> bodySig & dep accessor expressions at row __r) */
+  hmrEffectBindings: Array<{
+    logicalKey: string;
+    bodySig: string;
+    depAccessors: string[];
   }>;
   isLoop: boolean;
   parentTableIdx?: number;

@@ -264,4 +264,179 @@ describe("Levia Dev HMR: State Preservation, Init-Signature Reset & DOM Host Reu
     runtime.flush();
     v2.App_dispose();
   });
+
+  it("skips unchanged useEffect on HMR remount and re-runs only when deps or body change", () => {
+    const v1Src = `
+      import { useState, useEffect, type i32 } from "levia-js";
+
+      export function App(props: { log: (s: string) => void }) {
+        const [a, setA] = useState<i32>(1);
+        const [b, setB] = useState<i32>(10);
+        useEffect(() => {
+          props.log("effA:" + a);
+        }, [a]);
+        useEffect(() => {
+          props.log("effB:" + b);
+        }, [b]);
+        return <div className="v1" onIncA={() => setA((x) => x + 1)} />;
+      }
+    `;
+
+    // v2: only changes className ("v1" -> "v2"); neither effA nor effB changed
+    const v2Src = v1Src.replace('className="v1"', 'className="v2"');
+
+    // v3: changes effB's body ONLY ("effB:" -> "effB-v3:"); effA must STILL be skipped!
+    const v3Src = v2Src.replace('"effB:"', '"effB-v3:"');
+
+    const compileHmr = (src: string) =>
+      loadCompiled(
+        compile(src, "EffectHmr.tsx", {
+          partitionHeuristic: createDevPartitionHeuristic(),
+          hmr: true,
+        }).code.replace(/\bimport\.meta\.hot\b/g, "undefined"),
+      );
+
+    const v1 = compileHmr(v1Src);
+    const v2 = compileHmr(v2Src);
+    const v3 = compileHmr(v3Src);
+
+    const logs: string[] = [];
+    const props = { log: (s: string) => logs.push(s) };
+    let activeMod: any = v1;
+
+    const remount = (nextCode: () => unknown, beforeMount?: () => void) => {
+      runtime.setHmrPreservingHosts(true);
+      try {
+        activeMod.App_unmount(0);
+        runtime.flush();
+        beforeMount?.();
+      } finally {
+        runtime.setHmrPreservingHosts(false);
+      }
+      runtime.runWithMountScope(nextCode, remount);
+      runtime.flush();
+    };
+
+    runtime.runWithMountScope(() => v1.App(props), remount);
+    runtime.flush();
+    expect(logs).toEqual(["effA:1", "effB:10"]);
+
+    // v1 -> v2 (cosmetic edit): NEITHER effect should re-run!
+    logs.length = 0;
+    const snap1 = v1.__levia_hmr_snapshot();
+    activeMod = v1;
+    v2.__levia_hmr_apply(
+      snap1,
+      [{ props, remount, beforeMount: () => v1.__levia_hmr_unregister_hooks() }],
+      () => v1.App_dispose(),
+    );
+    expect(logs).toEqual([]);
+
+    // v2 -> v3 (effB body edited): ONLY effB re-runs, effA stays skipped!
+    logs.length = 0;
+    const snap2 = v2.__levia_hmr_snapshot();
+    activeMod = v2;
+    v3.__levia_hmr_apply(
+      snap2,
+      [{ props, remount, beforeMount: () => v2.__levia_hmr_unregister_hooks() }],
+      () => v2.App_dispose(),
+    );
+    expect(logs).toEqual(["effB-v3:10"]);
+
+    v3.App_unmount(0);
+    runtime.flush();
+    v3.App_dispose();
+  });
+
+  it("preserves matching pure useResource across HMR without dispose/create, and disposes unclaimed or edited resources", () => {
+    const v1Src = `
+      import { useState, useResource, type i32 } from "levia-js";
+
+      export function App(props: { log: (s: string) => void }) {
+        const [n, setN] = useState<i32>(0);
+        const conn = useResource(
+          () => {
+            props.log("create:conn");
+            return { tag: "ws-v1" };
+          },
+          (c) => {
+            props.log("dispose:" + c.tag);
+          },
+        );
+        return <div className="v1" data-tag={conn.tag} onInc={() => setN((x) => x + 1)} />;
+      }
+    `;
+
+    // v2: cosmetic edit only -> conn must be REUSED (0 dispose, 0 create!)
+    const v2Src = v1Src.replace('className="v1"', 'className="v2"');
+
+    // v3: edits create() body ("ws-v1" -> "ws-v3") -> old conn disposed, new conn created!
+    const v3Src = v2Src.replace('"ws-v1"', '"ws-v3"');
+
+    const compileHmr = (src: string) =>
+      loadCompiled(
+        compile(src, "ResHmr.tsx", {
+          partitionHeuristic: createDevPartitionHeuristic(),
+          hmr: true,
+        }).code.replace(/\bimport\.meta\.hot\b/g, "undefined"),
+      );
+
+    const v1 = compileHmr(v1Src);
+    const v2 = compileHmr(v2Src);
+    const v3 = compileHmr(v3Src);
+
+    const logs: string[] = [];
+    const props = { log: (s: string) => logs.push(s) };
+    let activeMod: any = v1;
+
+    const remount = (nextCode: () => unknown, beforeMount?: () => void) => {
+      runtime.setHmrPreservingHosts(true);
+      try {
+        activeMod.App_unmount(0);
+        runtime.flush();
+        beforeMount?.();
+      } finally {
+        runtime.setHmrPreservingHosts(false);
+      }
+      runtime.runWithMountScope(nextCode, remount);
+      runtime.flush();
+    };
+
+    runtime.runWithMountScope(() => v1.App(props), remount);
+    runtime.flush();
+    expect(logs).toEqual(["create:conn"]);
+    const v1Conn = v1.App_Table.cols.__res_0[0];
+
+    // v1 -> v2 (cosmetic edit): resource reused with ZERO dispose & ZERO create!
+    logs.length = 0;
+    const snap1 = v1.__levia_hmr_snapshot();
+    activeMod = v1;
+    v2.__levia_hmr_apply(
+      snap1,
+      [{ props, remount, beforeMount: () => v1.__levia_hmr_unregister_hooks() }],
+      () => v1.App_dispose(),
+    );
+    expect(logs).toEqual([]);
+    expect(v2.App_Table.cols.__res_0[0]).toBe(v1Conn);
+
+    // v2 -> v3 (create body changed): new resource created, old unclaimed resource disposed!
+    logs.length = 0;
+    const snap2 = v2.__levia_hmr_snapshot();
+    activeMod = v2;
+    v3.__levia_hmr_apply(
+      snap2,
+      [{ props, remount, beforeMount: () => v2.__levia_hmr_unregister_hooks() }],
+      () => v2.App_dispose(),
+    );
+    expect(logs).toEqual(["create:conn", "dispose:ws-v1"]);
+    expect(v3.App_Table.cols.__res_0[0]).not.toBe(v1Conn);
+    expect(v3.App_Table.cols.__res_0[0].tag).toBe("ws-v3");
+
+    // Final real unmount disposes v3's resource normally
+    logs.length = 0;
+    v3.App_unmount(0);
+    runtime.flush();
+    v3.App_dispose();
+    expect(logs).toEqual(["dispose:ws-v3"]);
+  });
 });

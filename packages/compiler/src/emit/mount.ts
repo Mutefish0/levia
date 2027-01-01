@@ -444,11 +444,25 @@ export function emitMountAndExports(ctx: EmitContext): void {
   emitter.stmt(b.exportDecl(b.fnDecl(`${rootComp.name}_dispose`, [], disposeBody)));
 
   if (hmr) {
+    const unregisterHooksBody: AstNode[] = disposeNames.map((d) =>
+      b.exprStmt(b.call(d)),
+    );
+    emitter.stmt(
+      b.exportDecl(
+        b.fnDecl("__levia_hmr_unregister_hooks", [], unregisterHooksBody),
+      ),
+    );
+
     const snapBody: AstNode[] = [b.varDecl("const", "__snap", b.obj([]))];
     for (const t of tables) {
+      const reusableResources = t.resources.filter(
+        (r) => !r.recreateOnHmr && Boolean(r.stableResKey),
+      );
       if (
         t.hmrStateBindings.length === 0 &&
         t.hmrListBindings.length === 0 &&
+        t.hmrEffectBindings.length === 0 &&
+        reusableResources.length === 0 &&
         t.hosts.length === 0
       ) {
         continue;
@@ -457,6 +471,8 @@ export function emitMountAndExports(ctx: EmitContext): void {
         b.varDecl("const", "__count", b.memberChain(t.archVar, "count")),
         b.varDecl("const", "__states", b.obj([])),
         b.varDecl("const", "__lists", b.obj([])),
+        b.varDecl("const", "__effects", b.obj([])),
+        b.varDecl("const", "__resources", b.obj([])),
         b.varDecl("const", "__hosts", b.obj([])),
       ];
       for (const st of t.hmrStateBindings) {
@@ -485,6 +501,64 @@ export function emitMountAndExports(ctx: EmitContext): void {
         blockStmts.push(
           ...parseJsStmts(
             `__lists[${JSON.stringify(lst.logicalKey)}] = { init: ${JSON.stringify(lst.initSig)}, values: Array.from({ length: __count }, (_, __r) => { const __l = ${t.archVar}.cols.${lst.colName}[__r]; return __l ? Array.from(__l, ({ id: _id, ...__rest }) => __rest) : []; }) };`,
+          ),
+        );
+      }
+      for (const eb of t.hmrEffectBindings) {
+        const depsArrExpr = `[${eb.depAccessors.join(", ")}]`;
+        blockStmts.push(
+          ...parseJsStmts(
+            `__effects[${JSON.stringify(eb.logicalKey)}] = { bodySig: ${JSON.stringify(eb.bodySig)}, deps: Array.from({ length: __count }, (_, __r) => ${depsArrExpr}) };`,
+          ),
+        );
+      }
+      for (const r of reusableResources) {
+        const w = Math.floor(r.resIdx / 30);
+        const bit = 1 << (r.resIdx % 30);
+        const disposeFnBody: AstNode[] = [];
+        if (r.disposeUsesId) {
+          disposeFnBody.push(
+            b.varDecl(
+              "const",
+              "__id",
+              b.idx(b.memberChain(t.archVar, "rowToId"), "__r"),
+            ),
+          );
+        }
+        if (r.disposeParam) {
+          disposeFnBody.push(b.varDecl("const", r.disposeParam, b.id("__resVal")));
+        }
+        disposeFnBody.push(
+          ...(r.disposeStmts
+            ? cloneAst(r.disposeStmts)
+            : parseJsStmts(r.disposeCode)),
+        );
+        blockStmts.push(
+          b.exprStmt(
+            b.assign(
+              b.idx(b.id("__resources"), b.lit(r.stableResKey!)),
+              b.obj([
+                ["createSig", b.lit(r.createSig ?? "")],
+                ["disposeSig", b.lit(r.disposeSig ?? "")],
+                [
+                  "values",
+                  b.call(b.memberChain("Array", "from"), [
+                    b.call(b.memberChain(t.archVar, "cols", r.colName, "slice"), [
+                      b.lit(0),
+                      b.id("__count"),
+                    ]),
+                  ]),
+                ],
+                [
+                  "alive",
+                  parseJsExpr(
+                    `Array.from({ length: __count }, (_, __r) => (${t.archVar}.cols.__resAlive${w}[__r] & ${bit}) !== 0)`,
+                  ),
+                ],
+                ["claimed", parseJsExpr("new Array(__count).fill(false)")],
+                ["dispose", b.arrow(["__resVal", "__r"], disposeFnBody)],
+              ]),
+            ),
           ),
         );
       }
@@ -526,6 +600,8 @@ export function emitMountAndExports(ctx: EmitContext): void {
               ["count", b.id("__count")],
               ["states", b.id("__states")],
               ["lists", b.id("__lists")],
+              ["effects", b.id("__effects")],
+              ["resources", b.id("__resources")],
               ["hosts", b.id("__hosts")],
             ]),
           ),
@@ -541,7 +617,7 @@ export function emitMountAndExports(ctx: EmitContext): void {
       : `${rootComp.name}()`;
     emitter.stmts(
       parseJsStmts(`
-        export function __levia_hmr_apply(__snap, __mounts) {
+        export function __levia_hmr_apply(__snap, __mounts, __afterApply) {
           for (let __i = 0; __i < __mounts.length; __i++) {
             const __m = __mounts[__i];
             __m.remount(() => {
@@ -557,18 +633,31 @@ export function emitMountAndExports(ctx: EmitContext): void {
           }
           for (const __tk in __snap) {
             const __th = __snap[__tk]?.hosts;
-            if (!__th) continue;
-            for (const __hk in __th) {
-              const __entry = __th[__hk];
-              for (let __ni = 0; __ni < __entry.nodes.length; __ni++) {
-                if (!__entry.claimed[__ni] && __entry.nodes[__ni]) {
-                  const __orphan = __entry.nodes[__ni];
-                  if (typeof __orphan.remove === "function") __orphan.remove();
-                  else __orphan.removed = true;
+            if (__th) {
+              for (const __hk in __th) {
+                const __entry = __th[__hk];
+                for (let __ni = 0; __ni < __entry.nodes.length; __ni++) {
+                  if (!__entry.claimed[__ni] && __entry.nodes[__ni]) {
+                    const __orphan = __entry.nodes[__ni];
+                    if (typeof __orphan.remove === "function") __orphan.remove();
+                    else __orphan.removed = true;
+                  }
+                }
+              }
+            }
+            const __tr = __snap[__tk]?.resources;
+            if (__tr) {
+              for (const __rk in __tr) {
+                const __rentry = __tr[__rk];
+                for (let __ri = 0; __ri < __rentry.values.length; __ri++) {
+                  if (__rentry.alive[__ri] && !__rentry.claimed[__ri]) {
+                    __rentry.dispose(__rentry.values[__ri], __ri);
+                  }
                 }
               }
             }
           }
+          if (__afterApply) __afterApply();
         }
         if (import.meta.hot) {
           import.meta.hot.accept((__nextMod) => {
@@ -582,8 +671,8 @@ export function emitMountAndExports(ctx: EmitContext): void {
               ${rootComp.name}_dispose();
               return;
             }
-            __mounts[0].beforeMount = () => ${rootComp.name}_dispose();
-            __nextMod.__levia_hmr_apply(__snap, __mounts);
+            __mounts[0].beforeMount = () => __levia_hmr_unregister_hooks();
+            __nextMod.__levia_hmr_apply(__snap, __mounts, () => ${rootComp.name}_dispose());
           });
         }
       `),

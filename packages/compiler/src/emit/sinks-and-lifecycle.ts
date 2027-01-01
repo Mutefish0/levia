@@ -508,8 +508,13 @@ export function emitSinksAndLifecycle(ctx: EmitContext): void {
         if (r.disposeParam) {
           branchBody.push(b.varDecl("const", r.disposeParam, b.id("__resVal")));
         }
+        const disposeExec = r.disposeStmts
+          ? cloneAst(r.disposeStmts)
+          : parseJsStmts(r.disposeCode);
         branchBody.push(
-          ...(r.disposeStmts ? cloneAst(r.disposeStmts) : parseJsStmts(r.disposeCode)),
+          ...(ctx.hmr && !r.recreateOnHmr
+            ? [b.ifStmt(b.unary("!", b.call("isHmrPreservingHosts")), disposeExec)]
+            : disposeExec),
         );
         chain = b.ifStmt(
           b.binary("===", b.id("__resIdx"), b.lit(r.resIdx)),
@@ -563,8 +568,13 @@ export function emitSinksAndLifecycle(ctx: EmitContext): void {
       if (r.disposeParam) {
         innerBlock.push(b.varDecl("const", r.disposeParam, b.id("__resVal")));
       }
+      const disposeExec = r.disposeStmts
+        ? cloneAst(r.disposeStmts)
+        : parseJsStmts(r.disposeCode);
       innerBlock.push(
-        ...(r.disposeStmts ? cloneAst(r.disposeStmts) : parseJsStmts(r.disposeCode)),
+        ...(ctx.hmr && !r.recreateOnHmr
+          ? [b.ifStmt(b.unary("!", b.call("isHmrPreservingHosts")), disposeExec)]
+          : disposeExec),
       );
       loopBody.push(
         b.ifStmt(
@@ -635,6 +645,7 @@ export function emitSinksAndLifecycle(ctx: EmitContext): void {
     }
 
     const compactBody: AstNode[] = [
+      ...(ctx.hmr ? [b.ifStmt(b.call("isHmrPreservingHosts"), b.ret())] : []),
       b.ifStmt(b.unary("!", b.id(`${t.name}_hasLifecycle`)), b.ret()),
       b.exprStmt(b.assign(b.id(`${t.name}_hasLifecycle`), b.lit(false))),
       b.varDecl("const", "cols", b.memberChain(t.archVar, "cols")),
