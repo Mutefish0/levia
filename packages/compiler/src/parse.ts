@@ -125,6 +125,39 @@ function isJsxNode(node: any): boolean {
   return cur?.type === "JSXElement" || cur?.type === "JSXFragment";
 }
 
+function isEmptyJsxBranch(node: any): boolean {
+  const cur = unwrapParens(node);
+  if (!cur) return false;
+  if (cur.type === "Literal" && (cur.value === null || cur.value === false)) {
+    return true;
+  }
+  if (cur.type === "Identifier" && cur.name === "undefined") {
+    return true;
+  }
+  return false;
+}
+
+function isConditionalJsxExpr(node: any): boolean {
+  const cur = unwrapParens(node);
+  if (!cur) return false;
+  if (cur.type === "LogicalExpression" && cur.operator === "&&") {
+    return isJsxNode(cur.right) || isConditionalJsxExpr(cur.right);
+  }
+  if (cur.type === "ConditionalExpression") {
+    const consValid =
+      isJsxNode(cur.consequent) ||
+      isConditionalJsxExpr(cur.consequent) ||
+      isEmptyJsxBranch(cur.consequent);
+    const altValid =
+      isJsxNode(cur.alternate) ||
+      isConditionalJsxExpr(cur.alternate) ||
+      isEmptyJsxBranch(cur.alternate);
+    if (!consValid || !altValid) return false;
+    return !isEmptyJsxBranch(cur.consequent) || !isEmptyJsxBranch(cur.alternate);
+  }
+  return false;
+}
+
 function containsJsxNode(node: any): boolean {
   if (!node || typeof node !== "object") return false;
   if (Array.isArray(node)) return node.some(containsJsxNode);
@@ -1002,16 +1035,87 @@ function collectJsxNode(
     return;
   }
 
+  if (isConditionalJsxExpr(cur)) {
+    const collectBranchTarget = (target: any, branchGuard: HostGuardIR) => {
+      const unwrapped = unwrapParens(target);
+      if (isEmptyJsxBranch(unwrapped)) return;
+      collectJsxNode(unwrapped, source, scopeName, out, branchGuard, parentHostId, providerId);
+    };
+
+    if (cur.type === "LogicalExpression" && cur.operator === "&&") {
+      const branchId = `__if${out.branches.length}`;
+      const branchIdx = out.branches.length;
+      out.branches.push({
+        id: branchId,
+        testExpr: slice(source, cur.left),
+        testAst: stripTsFromAst(cur.left),
+        hasAlternate: false,
+        ...(guard ? { parentGuard: guard } : {}),
+      });
+      out.templateOrder.push({ kind: "if", index: branchIdx });
+      collectBranchTarget(cur.right, { branchId, state: 1 });
+      return;
+    }
+
+    if (cur.type === "ConditionalExpression") {
+      const consEmpty = isEmptyJsxBranch(cur.consequent);
+      const altEmpty = isEmptyJsxBranch(cur.alternate);
+      const branchId = `__if${out.branches.length}`;
+      const branchIdx = out.branches.length;
+      if (!consEmpty && altEmpty) {
+        out.branches.push({
+          id: branchId,
+          testExpr: slice(source, cur.test),
+          testAst: stripTsFromAst(cur.test),
+          hasAlternate: false,
+          ...(guard ? { parentGuard: guard } : {}),
+        });
+        out.templateOrder.push({ kind: "if", index: branchIdx });
+        collectBranchTarget(cur.consequent, { branchId, state: 1 });
+        return;
+      }
+      if (consEmpty && !altEmpty) {
+        const innerTestAst = stripTsFromAst(cur.test);
+        out.branches.push({
+          id: branchId,
+          testExpr: `!(${slice(source, cur.test)})`,
+          testAst: {
+            type: "UnaryExpression",
+            operator: "!",
+            prefix: true,
+            argument: innerTestAst,
+          },
+          hasAlternate: false,
+          ...(guard ? { parentGuard: guard } : {}),
+        });
+        out.templateOrder.push({ kind: "if", index: branchIdx });
+        collectBranchTarget(cur.alternate, { branchId, state: 1 });
+        return;
+      }
+      out.branches.push({
+        id: branchId,
+        testExpr: slice(source, cur.test),
+        testAst: stripTsFromAst(cur.test),
+        hasAlternate: true,
+        ...(guard ? { parentGuard: guard } : {}),
+      });
+      out.templateOrder.push({ kind: "if", index: branchIdx });
+      collectBranchTarget(cur.consequent, { branchId, state: 1 });
+      collectBranchTarget(cur.alternate, { branchId, state: 2 });
+      return;
+    }
+  }
+
   if (cur.type === "JSXExpressionContainer") {
     if (!cur.expression || cur.expression.type === "JSXEmptyExpression") return;
     const inner = unwrapParens(cur.expression);
-    if (isJsxNode(inner)) {
+    if (isJsxNode(inner) || isConditionalJsxExpr(inner)) {
       collectJsxNode(inner, source, scopeName, out, guard, parentHostId, providerId);
       return;
     }
     if (containsJsxNode(inner)) {
       throw new Error(
-        `[Levia] Dynamic JSX expression "{${slice(source, inner)}}" is forbidden in "${scopeName}". Use <If when={...}> for conditionals and <List of={...}> for lists.`,
+        `[Levia] Dynamic JSX expression "{${slice(source, inner)}}" is forbidden in "${scopeName}". Use {cond && <A />} or {cond ? <A /> : <B />} for conditionals and <List of={...}> for lists.`,
       );
     }
     const hostIdx = out.hosts.length;
@@ -1076,52 +1180,6 @@ function collectJsxNode(
       return;
     }
 
-    if (tagName === "If") {
-      const whenAttr = getJsxAttr(attrs, "when");
-      if (
-        !whenAttr ||
-        whenAttr.value?.type !== "JSXExpressionContainer" ||
-        !whenAttr.value.expression ||
-        whenAttr.value.expression.type === "JSXEmptyExpression"
-      ) {
-        throw new Error(
-          `[Levia] <If> requires a "when={...}" expression attribute in "${scopeName}".`,
-        );
-      }
-      const elseAttr = getJsxAttr(attrs, "else");
-      let elseNode: any;
-      if (elseAttr) {
-        if (
-          elseAttr.value?.type !== "JSXExpressionContainer" ||
-          !isJsxNode(elseAttr.value.expression)
-        ) {
-          throw new Error(
-            `[Levia] <If> "else" attribute must be a JSX element or fragment, e.g. else={<host />}.`,
-          );
-        }
-        elseNode = unwrapParens(elseAttr.value.expression);
-      }
-
-      const branchId = `__if${out.branches.length}`;
-      const branchIdx = out.branches.length;
-      out.branches.push({
-        id: branchId,
-        testExpr: slice(source, whenAttr.value.expression),
-        testAst: stripTsFromAst(whenAttr.value.expression),
-        hasAlternate: Boolean(elseNode),
-        ...(guard ? { parentGuard: guard } : {}),
-      });
-      out.templateOrder.push({ kind: "if", index: branchIdx });
-
-      for (const child of jsxChildren) {
-        collectJsxNode(child, source, scopeName, out, { branchId, state: 1 }, parentHostId, providerId);
-      }
-      if (elseNode) {
-        collectJsxNode(elseNode, source, scopeName, out, { branchId, state: 2 }, parentHostId, providerId);
-      }
-      return;
-    }
-
     if (tagName === "List") {
       const ofAttr = getJsxAttr(attrs, "of");
       if (
@@ -1174,14 +1232,14 @@ function collectJsxNode(
         if (
           stmts.length !== 1 ||
           stmts[0].type !== "ReturnStatement" ||
-          !isJsxNode(stmts[0].argument)
+          (!isJsxNode(stmts[0].argument) && !isConditionalJsxExpr(stmts[0].argument))
         ) {
           throw new Error(
             `[Levia] <List> render function body must return JSX directly. Move item state into a child component.`,
           );
         }
         bodyJsx = stmts[0].argument;
-      } else if (isJsxNode(fnExpr.body)) {
+      } else if (isJsxNode(fnExpr.body) || isConditionalJsxExpr(fnExpr.body)) {
         bodyJsx = fnExpr.body;
       } else {
         throw new Error(
@@ -1284,13 +1342,13 @@ function collectJsxNode(
             continue;
           }
           const inner = unwrapParens(child.expression);
-          if (isJsxNode(inner)) {
+          if (isJsxNode(inner) || isConditionalJsxExpr(inner)) {
             allTextOrScalar = false;
             break;
           }
           if (containsJsxNode(inner)) {
             throw new Error(
-              `[Levia] Dynamic JSX expression "{${slice(source, inner)}}" is forbidden in "${scopeName}". Use <If when={...}> for conditionals and <List of={...}> for lists.`,
+              `[Levia] Dynamic JSX expression "{${slice(source, inner)}}" is forbidden in "${scopeName}". Use {cond && <A />} or {cond ? <A /> : <B />} for conditionals and <List of={...}> for lists.`,
             );
           }
           if (
@@ -1376,7 +1434,7 @@ function collectJsxNode(
     }
 
     throw new Error(
-      `[Levia] Unsupported intrinsic JSX tag <${tagName}> in "${scopeName}". Use <host>, <If>, <List>, or a Levia component.`,
+      `[Levia] Unsupported intrinsic JSX tag <${tagName}> in "${scopeName}". Use <host>, <List>, or a Levia component.`,
     );
   }
 }
@@ -1396,7 +1454,7 @@ function parseComponentFunction(
   if (
     lastStmt.type !== "ReturnStatement" ||
     !lastStmt.argument ||
-    !isJsxNode(lastStmt.argument)
+    (!isJsxNode(lastStmt.argument) && !isConditionalJsxExpr(lastStmt.argument))
   ) {
     return null;
   }
@@ -1827,7 +1885,6 @@ const COMPILE_TIME_RUNTIME_EXPORTS = new Set([
   "useResource",
   "createContext",
   "useContext",
-  "If",
   "List",
 ]);
 

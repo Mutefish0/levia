@@ -160,7 +160,7 @@ describe("Levia Design 5.1.3 / 5.1.4 / 5.1.5: Nested <List>, Branch-<List>, and 
     const events: string[] = [];
 
     const mod = loadSource(`
-      import { useState, useList, useResource, If, List, type bool, type i32 } from "levia-js";
+      import { useState, useList, useResource, List, type bool, type i32 } from "levia-js";
 
       type RowInit = { n: i32 };
 
@@ -181,11 +181,9 @@ describe("Levia Design 5.1.3 / 5.1.4 / 5.1.5: Nested <List>, Branch-<List>, and 
         return (
           <>
             <host kind="root" onToggle={() => { setShow(!show); }} />
-            <If when={show}>
-              <List of={rows}>
+            {(show) && (<List of={rows}>
                 {(item) => <Row n={item.n} log={props.log} />}
-              </List>
-            </If>
+              </List>)}
           </>
         );
       }

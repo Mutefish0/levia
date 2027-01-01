@@ -979,6 +979,9 @@ export function expandComponent(
             const propKey = rest.slice(0, dotIdx);
             const fieldName = rest.slice(dotIdx + 1);
             const binding = propBindings.get(propKey);
+            if (binding?.degradedFromReactive && binding.degradedRecordFields?.has(fieldName)) {
+              continue;
+            }
             if (!binding || binding.kind !== "reactive" || !binding.recordRef) {
               throw new Error(
                 `[Levia] Unknown reactive record prop dependency "${dep}" in "${comp.name}".`,
@@ -987,6 +990,9 @@ export function expandComponent(
             addRecordDeps(binding.recordRef, fieldName);
           } else {
             const binding = propBindings.get(rest);
+            if (binding?.degradedFromReactive) {
+              continue;
+            }
             if (!binding || binding.kind !== "reactive" || (!binding.colRef && !binding.recordRef)) {
               throw new Error(
                 `[Levia] Unknown reactive prop dependency "${dep}" in "${comp.name}".`,
@@ -998,6 +1004,9 @@ export function expandComponent(
         } else if (comp.propsDestructured && dep in comp.propsDestructured) {
           const propKey = comp.propsDestructured[dep];
           const binding = propBindings.get(propKey);
+          if (binding?.degradedFromReactive) {
+            continue;
+          }
           if (!binding || binding.kind !== "reactive" || (!binding.colRef && !binding.recordRef)) {
             throw new Error(
               `[Levia] Dependency "${dep}" is a static prop, not Reactive<T>, in "${comp.name}".`,
@@ -1007,6 +1016,9 @@ export function expandComponent(
           else addRecordDeps(binding.recordRef!);
         } else if (destructuredContexts.has(dep)) {
           const binding = destructuredContexts.get(dep)!;
+          if (binding.degradedFromReactive) {
+            continue;
+          }
           if (binding.kind !== "reactive" || (!binding.colRef && !binding.recordRef)) {
             throw new Error(
               `[Levia] Dependency "${dep}" is a static context field, not Reactive<T>, in "${comp.name}".`,
@@ -1025,18 +1037,27 @@ export function expandComponent(
             }
             if (comp.propsDestructured && objName in comp.propsDestructured) {
               const binding = propBindings.get(comp.propsDestructured[objName]);
+              if (binding?.degradedFromReactive && binding.degradedRecordFields?.has(fieldName)) {
+                continue;
+              }
               if (binding?.kind === "reactive" && binding.recordRef) {
                 addRecordDeps(binding.recordRef, fieldName);
                 continue;
               }
             }
             const destCtx = destructuredContexts.get(objName);
+            if (destCtx?.degradedFromReactive && destCtx.degradedRecordFields?.has(fieldName)) {
+              continue;
+            }
             if (destCtx?.kind === "reactive" && destCtx.recordRef) {
               addRecordDeps(destCtx.recordRef, fieldName);
               continue;
             }
             const ctxMap = contextVars.get(objName);
             const binding = ctxMap?.get(fieldName);
+            if (binding?.degradedFromReactive) {
+              continue;
+            }
             if (binding && binding.kind === "reactive") {
               if (binding.colRef) addDepCol(binding.colRef);
               else if (binding.recordRef) addRecordDeps(binding.recordRef);
@@ -1049,6 +1070,9 @@ export function expandComponent(
             const [objName, midProp, fieldName] = parts;
             const ctxMap = contextVars.get(objName);
             const binding = ctxMap?.get(midProp);
+            if (binding?.degradedFromReactive && binding.degradedRecordFields?.has(fieldName)) {
+              continue;
+            }
             if (binding?.kind === "reactive" && binding.recordRef) {
               addRecordDeps(binding.recordRef, fieldName);
               continue;

@@ -7,7 +7,7 @@ describe("Levia Design 4.5.1 & 5.1 & 5.2: Whole-Program System Pipeline", () => 
   it("Design 4.5.1 (Example 1): Parent atomic prop changes on same round child unmounts -> Cleanup reads (1, 0)", () => {
     const logs: string[] = [];
     const mod = loadSource(`
-      import { useState, useMemo, useEffect, useResource, If, type Reactive, type bool, type i32 } from "levia-js";
+      import { useState, useMemo, useEffect, useResource, type Reactive, type bool, type i32 } from "levia-js";
 
       function Panel(props: { count: Reactive<i32>; log: (s: string) => void }) {
         const doubled = useMemo<i32>(() => props.count * 2);
@@ -37,9 +37,7 @@ describe("Levia Design 4.5.1 & 5.1 & 5.2: Whole-Program System Pipeline", () => 
                 setCount(count + 1);
               }}
             />
-            <If when={visible}>
-              <Panel count={count} log={props.log} />
-            </If>
+            {(visible) && (<Panel count={count} log={props.log} />)}
           </>
         );
       }
@@ -59,7 +57,7 @@ describe("Levia Design 4.5.1 & 5.1 & 5.2: Whole-Program System Pipeline", () => 
   it("Design 4.5.1 (Example 2): Parent Memo prop recomputes before child unmounts -> Cleanup reads (2, 0)", () => {
     const logs: string[] = [];
     const mod = loadSource(`
-      import { useState, useMemo, useResource, If, type Reactive, type bool, type i32 } from "levia-js";
+      import { useState, useMemo, useResource, type Reactive, type bool, type i32 } from "levia-js";
 
       function Panel(props: { value: Reactive<i32>; log: (s: string) => void }) {
         const result = useMemo<i32>(() => props.value * 3);
@@ -85,9 +83,7 @@ describe("Levia Design 4.5.1 & 5.1 & 5.2: Whole-Program System Pipeline", () => 
                 setCount(count + 1);
               }}
             />
-            <If when={visible}>
-              <Panel value={doubled} log={props.log} />
-            </If>
+            {(visible) && (<Panel value={doubled} log={props.log} />)}
           </>
         );
       }
@@ -219,7 +215,7 @@ describe("Levia Design 4.5.1 & 5.1 & 5.2: Whole-Program System Pipeline", () => 
   it("Design 5.1.4: <If> inside <List> is strictly inlined per iteration (A1 -> B1 -> A2 -> B2)", () => {
     const order: string[] = [];
     const mod = loadSource(`
-      import { useState, useEffect, useList, List, If, type Reactive, type bool, type i32 } from "levia-js";
+      import { useState, useEffect, useList, List, type Reactive, type bool, type i32 } from "levia-js";
 
       type Item = { n: i32 };
 
@@ -252,9 +248,7 @@ describe("Levia Design 4.5.1 & 5.1 & 5.2: Whole-Program System Pipeline", () => 
               {(item) => (
                 <>
                   <A n={item.n} tick={tick} log={props.log} />
-                  <If when={show}>
-                    <B n={item.n} tick={tick} log={props.log} />
-                  </If>
+                  {(show) && (<B n={item.n} tick={tick} log={props.log} />)}
                 </>
               )}
             </List>
@@ -293,16 +287,16 @@ describe("Levia Design 4.5.1 & 5.1 & 5.2: Whole-Program System Pipeline", () => 
     expect(() =>
       compile(
         `
-        import { useState, type Reactive, type i32 } from "levia-js";
+        import { useState, type Reactive, type i32, type f32 } from "levia-js";
         function Card(props: { x: Reactive<i32> }) {
           return <host x={props.x} />;
         }
         export function App() {
-          const [a, setA] = useState<i32>(1);
-          return <Card x={a + 1} />;
+          const [a, setA] = useState<f32>(1);
+          return <Card x={a} />;
         }
         `,
-        "InlineReactiveProp.tsx",
+        "MismatchedReactivePropType.tsx",
       ),
     ).toThrow(/Reactive prop "x"/);
   });

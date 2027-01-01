@@ -202,7 +202,7 @@ describe("Cross-Table Direct Addressing (__ancId O(1) & Singleton Root [0] Fast 
   it("populates __ancId correctly when a guarded nested <List> inside <If> re-mounts", () => {
     const { code } = compile(
       `
-      import { createContext, useContext, useState, useMemo, useEffect, useList, List, If, type Reactive, type i32, type bool } from "levia-js";
+      import { createContext, useContext, useState, useMemo, useEffect, useList, List, type Reactive, type i32, type bool } from "levia-js";
 
       const RootCtx = createContext<{ factor: Reactive<i32> }>();
 
@@ -218,9 +218,7 @@ describe("Cross-Table Direct Addressing (__ancId O(1) & Singleton Root [0] Fast 
       function BranchBox(props: { show: Reactive<bool>; onRead: (n: number) => void }) {
         const items = useList<{ v: i32 }>([{ v: 3 }, { v: 4 }]);
         return (
-          <If when={props.show}>
-            <List of={items}>{(it) => <Leaf v={it.v} onRead={props.onRead} />}</List>
-          </If>
+          (props.show) && (<List of={items}>{(it) => <Leaf v={it.v} onRead={props.onRead} />}</List>)
         );
       }
 

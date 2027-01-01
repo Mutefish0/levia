@@ -1,5 +1,8 @@
+import type { LeviaManagedAttributes } from "levia-js";
+
 export namespace JSX {
   export type Element = any;
+  export type LibraryManagedAttributes<_C, P> = LeviaManagedAttributes<P>;
 
   export interface ElementChildrenAttribute {
     children: {};

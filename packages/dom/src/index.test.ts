@@ -285,16 +285,14 @@ describe("@levia/dom: SolidJS-style render() API", () => {
     const container = new MockElement("div");
 
     const mod = compileAndLoad(`
-      import { useState, If, type bool } from "levia-js";
+      import { useState, type bool } from "levia-js";
 
       export function ToggleApp() {
         const [show, setShow] = useState<bool>(true);
         return (
           <>
             <host kind="header" textContent="header" onClick={() => { setShow(!show); }} />
-            <If when={show} else={<host kind="off" textContent="off" />}>
-              <host kind="on" textContent="on" />
-            </If>
+            {(show) ? (<host kind="on" textContent="on" />) : (<host kind="off" textContent="off" />)}
             <host kind="footer" textContent="footer" />
           </>
         );

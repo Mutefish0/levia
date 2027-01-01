@@ -140,7 +140,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
   it("disposes <If> branch resources in LIFO order on branch exit", () => {
     const events: string[] = [];
     const mod = loadSource(`
-      import { useState, useResource, If, type bool } from "levia-js";
+      import { useState, useResource, type bool } from "levia-js";
 
       function Sub(props: { log: (msg: string) => void }) {
         const a = useResource(() => "A", (res) => props.log("dispose:" + res));
@@ -154,9 +154,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
         return (
           <>
             <host onHide={() => { setShow(false); }} />
-            <If when={show}>
-              <Sub log={props.log} />
-            </If>
+            {(show) && (<Sub log={props.log} />)}
           </>
         );
       }
@@ -252,7 +250,7 @@ describe("Levia Design 4.3: useResource lifecycle, LIFO disposal & readonly rule
 describe("Levia Design 3.3: Nested <If> Branch Generational Isolation", () => {
   it("invalidates inner branch callbacks when inner exits OR when outer exits while inner condition stays true", () => {
     const mod = loadSource(`
-      import { useState, If, type bool, type i32 } from "levia-js";
+      import { useState, type bool, type i32 } from "levia-js";
 
       export function Nested() {
         const [showA, setShowA] = useState<bool>(true);
@@ -270,11 +268,7 @@ describe("Levia Design 3.3: Nested <If> Branch Generational Isolation", () => {
               onToggleB={() => { setShowB(!showB); }}
               onSibInc={() => { setSib(sib + 1); }}
             />
-            <If when={showA}>
-              <If when={showB}>
-                <host kind="B" val={val} onWrite={(n: number) => { setVal(n); }} />
-              </If>
-            </If>
+            {showA && (showB && <host kind="B" val={val} onWrite={(n: number) => { setVal(n); }} />)}
           </>
         );
       }
@@ -330,5 +324,92 @@ describe("Levia Design 3.3: Nested <If> Branch Generational Isolation", () => {
     runtime.flush();
     expect(root.props.val).toBe(30);
     expect(root.props.sib).toBe(1);
+  });
+
+  it("handles {count && <Child />} boolean-memoized without tearing down on 1 -> 2 and without rendering 0", () => {
+    const events: string[] = [];
+    const mod = loadSource(`
+      import { useState, useResource, type i32 } from "levia-js";
+
+      function Box(props: { onEvent: (e: string) => void }) {
+        useResource(
+          () => { props.onEvent("mount"); return 1; },
+          () => { props.onEvent("unmount"); },
+        );
+        return <host kind="box" />;
+      }
+
+      export function App(props: { onEvent: (e: string) => void; onReady: (setC: (n: number) => void) => void }) {
+        const [count, setCount] = useState<i32>(0);
+        props.onReady((n: number) => setCount(n));
+        return (
+          <>
+            {count && <Box onEvent={props.onEvent} />}
+          </>
+        );
+      }
+    `);
+
+    let setCount!: (n: number) => void;
+    mod.App({
+      onEvent: (e: string) => events.push(e),
+      onReady: (fn: (n: number) => void) => { setCount = fn; },
+    });
+
+    expect(events).toEqual([]);
+    setCount(1);
+    runtime.flush();
+    expect(events).toEqual(["mount"]);
+
+    // 1 -> 2 stays truthy: must NOT unmount/remount
+    setCount(2);
+    runtime.flush();
+    expect(events).toEqual(["mount"]);
+
+    setCount(0);
+    runtime.flush();
+    expect(events).toEqual(["mount", "unmount"]);
+  });
+
+  it("supports chained ternaries, null/false branches, and top-level conditional return", () => {
+    const logs: string[] = [];
+    const mod = loadSource(`
+      import { useState, useEffect, type i32 } from "levia-js";
+
+      function Tag(props: { name: string; onLog: (s: string) => void }) {
+        const [k] = useState<i32>(0);
+        useEffect(() => { props.onLog(props.name); }, [k]);
+        return <host kind={props.name} />;
+      }
+
+      export function App(props: { onLog: (s: string) => void; onReady: (setMode: (n: number) => void) => void }) {
+        const [mode, setMode] = useState<i32>(0);
+        props.onReady((n: number) => setMode(n));
+        return mode === 0 ? (
+          <Tag name="zero" onLog={props.onLog} />
+        ) : mode === 1 ? (
+          <Tag name="one" onLog={props.onLog} />
+        ) : mode === 2 ? null : (
+          <Tag name="other" onLog={props.onLog} />
+        );
+      }
+    `);
+
+    let setMode!: (n: number) => void;
+    mod.App({
+      onLog: (s: string) => logs.push(s),
+      onReady: (fn: (n: number) => void) => { setMode = fn; },
+    });
+
+    expect(logs).toEqual(["zero"]);
+    setMode(1);
+    runtime.flush();
+    expect(logs).toEqual(["zero", "one"]);
+    setMode(2);
+    runtime.flush();
+    expect(logs).toEqual(["zero", "one"]);
+    setMode(3);
+    runtime.flush();
+    expect(logs).toEqual(["zero", "one", "other"]);
   });
 });

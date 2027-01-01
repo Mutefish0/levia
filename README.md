@@ -123,8 +123,8 @@ Try it in [examples/hmr-playground](./examples/hmr-playground).
 
 Because Levia compiles your component tree ahead-of-time into flat columnar tables, a few React patterns work differently or are not yet supported:
 
-- **No early returns in components** — Components must have a single top-level `return` statement. Use conditional JSX (`cond ? <A /> : <B />` or `cond && <A />`) instead.
+- **No early returns in components** — Components must have a single top-level `return` statement.
 - **Recursive components are not yet supported** — Static compile-time table flattening currently requires an acyclic component graph (self-referencing tables are planned).
 - **Dynamic lists use `useList` + `<List>`** — Instead of calling `.map()` on a state array, declare dynamic collections with `useList()` and render them with `<List of={...}>`.
 - **Explicit type annotations on `useState` / `useMemo`** — Provide explicit generic types (`useState<number>(0)`, `useMemo<number>(...)`) so the compiler can allocate the right typed-array column.
-- **Statically resolvable components only** — Component tags must be known at compile time; dynamic runtime component variables (`const Tag = ...; <Tag />`) are not supported.
+- **No dynamic JSX** — JSX compiles ahead-of-time into static table structures rather than runtime VNodes. Dynamic component tags (`const Tag = ...; <Tag />`) and constructing or passing JSX as runtime values (`let el = <div />; if (cond) el = ...`) are not supported.

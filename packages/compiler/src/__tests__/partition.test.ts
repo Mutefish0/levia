@@ -441,9 +441,7 @@ describe("Progressive Fiber-Tree Partitioning & Pluggable Heuristics", () => {
             <ScaleCtx.Provider scale={scale}>
               <CounterBadge tag={1} tick={tick} log={props.log} />
               <CounterBadge tag={2} tick={tick} log={props.log} />
-              <If when={showPanel}>
-                <GuardedPanel tick={tick} log={props.log} />
-              </If>
+              {(showPanel) && (<GuardedPanel tick={tick} log={props.log} />)}
               <List of={items}>
                 {(item) => (
                   <Row base={item.base} bonus={tick} log={props.log} />

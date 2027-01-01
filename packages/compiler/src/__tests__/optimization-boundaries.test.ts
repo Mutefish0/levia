@@ -638,7 +638,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const events: string[] = [];
 
       const mod = loadSource(`
-        import { useState, useEffect, useResource, If, type Reactive, type bool, type i32 } from "levia-js";
+        import { useState, useEffect, useResource, type Reactive, type bool, type i32 } from "levia-js";
 
         function Inner(props: { count: Reactive<i32>; log: (s: string) => void }) {
           useEffect(() => {
@@ -663,9 +663,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
                 onToggle={() => { setShow(!show); }}
                 onInc={() => { setCount(count + 1); }}
               />
-              <If when={show}>
-                <Inner count={count} log={props.log} />
-              </If>
+              {(show) && (<Inner count={count} log={props.log} />)}
             </>
           );
         }
@@ -1220,7 +1218,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: string[] = [];
 
       const mod = loadSource(`
-        import { useState, useEffect, useList, useResource, If, List, type Reactive, type bool, type i32 } from "levia-js";
+        import { useState, useEffect, useList, useResource, List, type Reactive, type bool, type i32 } from "levia-js";
 
         type ItemInit = { tag: i32 };
 
@@ -1250,11 +1248,9 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
                 onToggle={() => { setOpen(!open); }}
                 onTick={() => { setTick(tick + 1); }}
               />
-              <If when={open}>
-                <List of={list}>
+              {(open) && (<List of={list}>
                   {(it) => <Entry tag={it.tag} tick={tick} log={props.log} />}
-                </List>
-              </If>
+                </List>)}
             </>
           );
         }
@@ -1631,7 +1627,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: string[] = [];
 
       const mod = loadSource(`
-        import { useState, useMemo, useEffect, If, type Reactive, type bool, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, type Reactive, type bool, type i32 } from "levia-js";
 
         function BranchChild(props: { base: Reactive<i32>; log: (s: string) => void }) {
           const [own, setOwn] = useState<i32>(10);
@@ -1656,9 +1652,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
                 onSetBase={(v: number) => { setBase(v); }}
                 onNoise={() => { setNoise(noise + 1); }}
               />
-              <If when={show}>
-                <BranchChild base={base} log={props.log} />
-              </If>
+              {(show) && (<BranchChild base={base} log={props.log} />)}
             </>
           );
         }
@@ -1695,7 +1689,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const log: string[] = [];
 
       const mod = loadSource(`
-        import { useState, useMemo, useEffect, useResource, If, type Reactive, type bool, type i32 } from "levia-js";
+        import { useState, useMemo, useEffect, useResource, type Reactive, type bool, type i32 } from "levia-js";
 
         function SnapshotBadge(props: {
           frozenVal: i32;
@@ -1730,9 +1724,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
                 onSetCount={(v: number) => { setCount(v); }}
                 onSetLive={(v: number) => { setLive(v); }}
               />
-              <If when={show}>
-                <SnapshotBadge frozenVal={count} liveVal={live} log={props.log} />
-              </If>
+              {(show) && (<SnapshotBadge frozenVal={count} liveVal={live} log={props.log} />)}
             </>
           );
         }
@@ -1833,7 +1825,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
         ),
       ).toThrow(/Unknown dependency "props\.x"/);
 
-      // 5. <List> item field (f32) is frozen, NOT allowed for Reactive<f32> prop
+      // 5. <List> item field (f32) can be passed to Reactive<f32> prop (synthesizes a zero-dep mount-once memo)
       expect(() =>
         compile(
           `
@@ -1849,7 +1841,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
           `,
           "ListFieldReactive.tsx",
         ),
-      ).toThrow(/Reactive prop "x"/);
+      ).not.toThrow();
     });
 
     it("does not allocate __item_*__prev columns for frozen <List> list fields", () => {
@@ -2176,7 +2168,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
       const rowToggle = new Map<number, () => void>();
 
       const mod = loadSource(`
-        import { useState, useMemo, useEffect, useResource, useList, List, If, type Reactive, type i32, type bool } from "levia-js";
+        import { useState, useMemo, useEffect, useResource, useList, List, type Reactive, type i32, type bool } from "levia-js";
 
         type RowInit = { idx: i32; active: bool };
 
@@ -2206,9 +2198,7 @@ describe("Levia Optimization Safety Net: Boundary & Invariant Tests", () => {
             setShow(!show);
           });
           return (
-            <If when={show}>
-              <ActivePanel idx={props.idx} tick={props.tick} onLog={props.onLog} />
-            </If>
+            (show) && (<ActivePanel idx={props.idx} tick={props.tick} onLog={props.onLog} />)
           );
         }
 

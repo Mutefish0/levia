@@ -9,7 +9,6 @@ describe("Levia Integration: TSX <If> 0..1 Flattening & 4-Phase Execution", () =
         useState,
         useMemo,
         useEffect,
-        If,
         type bool,
         type f32,
         type i32,
@@ -35,13 +34,11 @@ describe("Levia Integration: TSX <If> 0..1 Flattening & 4-Phase Execution", () =
               onDamage={(dmg: number) => { setHp(hp - dmg); }}
               onRevive={(nextHp: number) => { setHp(nextHp); }}
             />
-            <If when={isAlive} else={<host kind="tombstone" />}>
-              <host
+            {(isAlive) ? (<host
                 kind="hpBar"
                 hp={displayHp}
                 onHeal={() => { setHp(hp + 10); }}
-              />
-            </If>
+              />) : (<host kind="tombstone" />)}
           </>
         );
       }

@@ -18,7 +18,6 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
         useEffect,
         useList,
         useResource,
-        If,
         List,
         type Reactive,
         type bool,
@@ -48,9 +47,7 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
         return (
           <>
             <host count={count} onClick={() => setCount(count + 1)} />
-            <If when={even} else={<host kind="odd" />}>
-              <host kind="even" />
-            </If>
+            {(even) ? (<host kind="even" />) : (<host kind="odd" />)}
             <List of={list}>
               {(item) => <host x={item.x} />}
             </List>
@@ -159,13 +156,13 @@ describe("@levia/compiler: TSX Parser -> ComponentIR", () => {
     expect(() =>
       parseTsxToIR(
         `
-        export function BadJsx(props: { ok: boolean }) {
-          return <>{props.ok && <host />}</>;
+        export function BadJsx(props: { items: number[] }) {
+          return <>{props.items.map(() => <host />)}</>;
         }
         `,
         "BadJsx.tsx",
       ),
-    ).toThrow(/Use <If/);
+    ).toThrow(/Dynamic JSX expression/);
   });
 
   it("rejects setter in useEffect dependency array and empty dependency arrays", () => {

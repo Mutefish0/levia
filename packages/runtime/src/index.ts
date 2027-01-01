@@ -1006,11 +1006,13 @@ export function clearChildren(parent: any): void {
 // 4. Compile-Time Reactive Primitives
 // ============================================================================
 
+import type { LeviaManagedAttributes } from "./primitives.js";
 export * from "./primitives.js";
 
 declare global {
   namespace JSX {
     type Element = any;
+    type LibraryManagedAttributes<_C, P> = LeviaManagedAttributes<P>;
     interface ElementChildrenAttribute {
       children: {};
     }

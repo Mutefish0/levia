@@ -206,7 +206,7 @@ describe("Levia Convergent Commit: Multi-Pass Microtask Convergence & Deduplicat
 
     try {
       const mod = loadSource(`
-        import { useState, useEffect, useResource, If, type bool, type i32 } from "levia-js";
+        import { useState, useEffect, useResource, type bool, type i32 } from "levia-js";
 
         function Branch(props: { log: (s: string) => void; onBumpVal: () => void }) {
           useResource(() => {}, () => props.log("cleanup:branch"));
@@ -231,9 +231,7 @@ describe("Levia Convergent Commit: Multi-Pass Microtask Convergence & Deduplicat
                 onHide={() => { setShow(false); }}
                 onShow={() => { setShow(true); }}
               />
-              <If when={show}>
-                <Branch log={props.log} onBumpVal={() => { setVal(val + 1); }} />
-              </If>
+              {(show) && (<Branch log={props.log} onBumpVal={() => { setVal(val + 1); }} />)}
             </>
           );
         }
@@ -290,7 +288,7 @@ describe("Levia Convergent Commit: Multi-Pass Microtask Convergence & Deduplicat
 
     try {
       const mod = loadSource(`
-        import { useState, useEffect, useResource, If, type bool, type i32 } from "levia-js";
+        import { useState, useEffect, useResource, type bool, type i32 } from "levia-js";
 
         function Inner(props: { log: (s: string) => void; onInc: () => void }) {
           const [local, setLocal] = useState<i32>(10);
@@ -322,9 +320,7 @@ describe("Levia Convergent Commit: Multi-Pass Microtask Convergence & Deduplicat
           return (
             <>
               <host kind="root" count={count} onBounce={() => { setShow(false); }} />
-              <If when={show}>
-                <Inner log={props.log} onInc={() => { setCount(count + 1); }} />
-              </If>
+              {(show) && (<Inner log={props.log} onInc={() => { setCount(count + 1); }} />)}
             </>
           );
         }

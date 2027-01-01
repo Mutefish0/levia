@@ -44,6 +44,16 @@ export interface PropBinding {
   parentMountExpr: string;
   /** Whether callback mutates state or lists (for useResource dispose readonly check) */
   mutatesState?: boolean;
+  /**
+   * True when a Reactive<T> prop was degraded to a zero-column static/constant binding in prod
+   * (zero reactive deps -> zero typed-array column, zero FlattenedHookStep).
+   */
+  degradedFromReactive?: boolean;
+  /** For degraded Reactive<Record> props: per-field static expressions (zero columns) */
+  degradedRecordFields?: ReadonlyMap<
+    string,
+    { sysExpr: string; mountExpr: string; type: AtomicType }
+  >;
 }
 
 export interface FlattenedBranch {

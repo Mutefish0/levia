@@ -3,8 +3,9 @@ import {
   extractMemberAccess,
   findMemberCall,
   isAtomicExpression,
+  parseSnippetWithOxc,
 } from "../ast.js";
-import { parseJsStmts } from "../ast-builder.js";
+import { b, cloneAst, parseJsStmts } from "../ast-builder.js";
 import type {
   ContextProviderIR,
   HostGuardIR,
@@ -12,8 +13,11 @@ import type {
 } from "../ir.js";
 import { buildCallGraph, traceCallChain } from "../call-graph.js";
 import {
+  coerceExprAst,
   formatColRead,
   makeRowAccessExpr as planMakeRowAccessExpr,
+  type ColumnRef,
+  type FlattenedHookStep,
   type PropBinding,
   type RecordRef,
   type SystemSegment,
@@ -114,6 +118,9 @@ export function resolveChildPropBinding(
           assertRecordFieldsMatch(propName, childCompName, expectedRecordFields, gp.recordRef);
           return gp;
         }
+        if (gp?.degradedFromReactive && gp.degradedRecordFields) {
+          return gp;
+        }
       }
       const destPropKey = parentScope.propsDestructured?.[trimmed];
       if (destPropKey !== undefined) {
@@ -122,10 +129,16 @@ export function resolveChildPropBinding(
           assertRecordFieldsMatch(propName, childCompName, expectedRecordFields, gp.recordRef);
           return gp;
         }
+        if (gp?.degradedFromReactive && gp.degradedRecordFields) {
+          return gp;
+        }
       }
       const destCtx = parentScope.destructuredContexts?.get(trimmed);
       if (destCtx?.kind === "reactive" && destCtx.recordRef) {
         assertRecordFieldsMatch(propName, childCompName, expectedRecordFields, destCtx.recordRef);
+        return destCtx;
+      }
+      if (destCtx?.degradedFromReactive && destCtx.degradedRecordFields) {
         return destCtx;
       }
       const dotIdx = trimmed.indexOf(".");
@@ -137,10 +150,286 @@ export function resolveChildPropBinding(
           assertRecordFieldsMatch(propName, childCompName, expectedRecordFields, ctxBinding.recordRef);
           return ctxBinding;
         }
+        if (ctxBinding?.degradedFromReactive && ctxBinding.degradedRecordFields) {
+          return ctxBinding;
+        }
       }
-      throw new Error(
-        `[Levia] Reactive record prop "${propName}" on <${childCompName}> cannot accept expression "${trimmed}". Pass a record useState or Reactive<Record> prop directly.`,
+      // Record expression (e.g. `{ x: a + 1, y: b }` or `calcPos(a, b)`) -> synthesize a scoped record useMemo
+      let recColName = `__prop_${frozenCtx.childPrefix}${propName}`;
+      let recSuffix = 0;
+      while (frozenCtx.table.records.has(recColName)) {
+        recColName = `__prop_${frozenCtx.childPrefix}${propName}_${++recSuffix}`;
+      }
+
+      const depsMap = new Map<string, ColumnRef>();
+      const recSelfColReads = new Set<string>();
+      const recordFieldsOut: NonNullable<FlattenedHookStep["recordFields"]> = [];
+      let sysCode = "";
+      let sysAst: ReturnType<typeof parseSnippetWithOxc>["ast"] | undefined;
+      let mountCode = "";
+      let usesId = false;
+
+      const parsedRec = parseSnippetWithOxc(trimmed, "expr");
+      let objNode: any = parsedRec.ast;
+      while (objNode?.type === "ParenthesizedExpression") {
+        objNode = objNode.expression;
+      }
+
+      let usedLiteralFastPath = false;
+      const initStmts: any[] = [];
+
+      if (objNode?.type === "ObjectExpression") {
+        const propNodes = new Map<string, any>();
+        let allPlain = true;
+        for (const p of objNode.properties ?? []) {
+          if (
+            p.type !== "Property" ||
+            p.computed ||
+            p.key?.type !== "Identifier"
+          ) {
+            allPlain = false;
+            break;
+          }
+          propNodes.set(p.key.name, p.value);
+        }
+        if (allPlain && expectedRecordFields.every((ef) => propNodes.has(ef.name))) {
+          usedLiteralFastPath = true;
+          for (const ef of expectedRecordFields) {
+            const colName = `${recColName}__${ef.name}`;
+            const valNode = propNodes.get(ef.name)!;
+            const rawFieldExpr = parsedRec.text.slice(valNode.start, valNode.end);
+            const fSys = rewriteInScope(ctx, rawFieldExpr, "expr", parentScope, {
+              mode: "system",
+              rowVar: "__r",
+              idVar: "__id",
+              nextPolicy: "readonly",
+              nextPolicyContext: "useMemo",
+              debugLocals: ctx.debugLocals,
+            });
+            for (const d of fSys.deps) {
+              depsMap.set(`${d.tableIdx}:${d.colName}`, d);
+            }
+            for (const c of fSys.selfColReads) recSelfColReads.add(c);
+            if (fSys.usesId) usesId = true;
+            recordFieldsOut.push({
+              fieldName: ef.name,
+              colName,
+              type: ef.type,
+              sysFieldExpr: fSys.code,
+              sysFieldAst: fSys.ast,
+            });
+            const coercedAst = coerceExprAst(ef.type, cloneAst(fSys.ast));
+            initStmts.push(
+              b.block([
+                b.varDecl("const", "__v", coercedAst),
+                b.exprStmt(
+                  b.assign(
+                    b.idx(b.memberChain(frozenCtx.table.archVar, "cols", colName), "__r"),
+                    b.id("__v"),
+                  ),
+                ),
+                b.ifStmt(
+                  b.memberChain(frozenCtx.table.archVar, "cols", `${colName}__prev`),
+                  b.exprStmt(
+                    b.assign(
+                      b.idx(
+                        b.memberChain(frozenCtx.table.archVar, "cols", `${colName}__prev`),
+                        "__r",
+                      ),
+                      b.id("__v"),
+                    ),
+                  ),
+                ),
+              ]),
+            );
+          }
+        }
+      }
+
+      if (!usedLiteralFastPath) {
+        const sysRes = rewriteInScope(ctx, trimmed, "expr", parentScope, {
+          mode: "system",
+          rowVar: "__r",
+          idVar: "__id",
+          nextPolicy: "readonly",
+          nextPolicyContext: "useMemo",
+          debugLocals: ctx.debugLocals,
+        });
+        const mountRes = rewriteInScope(ctx, trimmed, "expr", parentScope, {
+          mode: "mount",
+          rowVar: "__r",
+          idVar: "__id",
+          nextPolicy: "readonly",
+          nextPolicyContext: "useMemo",
+          debugLocals: ctx.debugLocals,
+        });
+        sysCode = sysRes.code;
+        sysAst = sysRes.ast;
+        mountCode = mountRes.code;
+        usesId = sysRes.usesId;
+        for (const d of sysRes.deps) {
+          depsMap.set(`${d.tableIdx}:${d.colName}`, d);
+        }
+        for (const c of sysRes.selfColReads) recSelfColReads.add(c);
+        const fieldInitBlocks: any[] = [
+          b.varDecl("const", "__rec", cloneAst(sysRes.ast)),
+        ];
+        for (const ef of expectedRecordFields) {
+          const colName = `${recColName}__${ef.name}`;
+          recordFieldsOut.push({
+            fieldName: ef.name,
+            colName,
+            type: ef.type,
+          });
+          const coercedAst = coerceExprAst(
+            ef.type,
+            b.member(b.id("__rec"), ef.name),
+          );
+          fieldInitBlocks.push(
+            b.block([
+              b.varDecl("const", "__v", coercedAst),
+              b.exprStmt(
+                b.assign(
+                  b.idx(b.memberChain(frozenCtx.table.archVar, "cols", colName), "__r"),
+                  b.id("__v"),
+                ),
+              ),
+              b.ifStmt(
+                b.memberChain(frozenCtx.table.archVar, "cols", `${colName}__prev`),
+                b.exprStmt(
+                  b.assign(
+                    b.idx(
+                      b.memberChain(frozenCtx.table.archVar, "cols", `${colName}__prev`),
+                      "__r",
+                    ),
+                    b.id("__v"),
+                  ),
+                ),
+              ),
+            ]),
+          );
+        }
+        initStmts.push(b.block(fieldInitBlocks));
+      }
+
+      const trace = traceCallChain(
+        trimmed,
+        "expr",
+        parentCallGraph,
+        parentReactiveNames,
+        parentListNames,
       );
+      for (const rName of trace.reactiveReads) {
+        const ref = parentScope.localReactive.get(rName);
+        if (ref) {
+          depsMap.set(`${ref.tableIdx}:${ref.colName}`, ref);
+          continue;
+        }
+        const recRef = parentScope.localRecords.get(rName);
+        if (recRef) {
+          const hasDirectFieldDep = recRef.fields.some((f) =>
+            depsMap.has(`${f.colRef.tableIdx}:${f.colRef.colName}`),
+          );
+          if (!hasDirectFieldDep) {
+            for (const f of recRef.fields) {
+              depsMap.set(`${f.colRef.tableIdx}:${f.colRef.colName}`, f.colRef);
+            }
+          }
+        }
+      }
+
+      // Prod zero-column degradation: pure constant record literal with 0 reactive deps
+      if (
+        !ctx.hmr &&
+        usedLiteralFastPath &&
+        depsMap.size === 0 &&
+        !usesId &&
+        recordFieldsOut.every(
+          (rf) => rf.sysFieldExpr !== undefined && !/\b__r\b/.test(rf.sysFieldExpr),
+        )
+      ) {
+        const degradedFields = new Map<
+          string,
+          { sysExpr: string; mountExpr: string; type: AtomicType }
+        >();
+        const objParts: string[] = [];
+        for (const rf of recordFieldsOut) {
+          const expr = isAtomicExpression(rf.sysFieldExpr!)
+            ? rf.sysFieldExpr!
+            : `(${rf.sysFieldExpr!})`;
+          degradedFields.set(rf.fieldName, {
+            sysExpr: expr,
+            mountExpr: expr,
+            type: rf.type,
+          });
+          objParts.push(`${rf.fieldName}: ${expr}`);
+        }
+        const objExpr = `({ ${objParts.join(", ")} })`;
+        return {
+          kind: "plain",
+          degradedFromReactive: true,
+          degradedRecordFields: degradedFields,
+          parentExpr: objExpr,
+          parentMountExpr: objExpr,
+        };
+      }
+
+      for (const d of depsMap.values()) {
+        tables[d.tableIdx].subscribed.add(d.colName);
+      }
+
+      const fieldRefs: Array<{ fieldName: string; colRef: ColumnRef }> = [];
+      const tableFields: Array<{ fieldName: string; colName: string; type: AtomicType }> = [];
+      for (const rf of recordFieldsOut) {
+        frozenCtx.table.memos.set(rf.colName, { colName: rf.colName, type: rf.type });
+        fieldRefs.push({
+          fieldName: rf.fieldName,
+          colRef: {
+            tableIdx: frozenCtx.table.index,
+            colName: rf.colName,
+            type: rf.type,
+            kind: "memo",
+          },
+        });
+        tableFields.push({
+          fieldName: rf.fieldName,
+          colName: rf.colName,
+          type: rf.type,
+        });
+      }
+      frozenCtx.table.records.set(recColName, {
+        recColName,
+        isMemo: true,
+        fields: tableFields,
+      });
+
+      const hookStep: FlattenedHookStep = {
+        kind: "memo",
+        guard: frozenCtx.guard,
+        recordFields: recordFieldsOut,
+        sysCode,
+        ...(sysAst ? { sysAst } : {}),
+        mountCode,
+        deps: [...depsMap.values()],
+        usesId,
+        selfColReads: recSelfColReads,
+      };
+      frozenCtx.seg.hookSteps.push(hookStep);
+
+      const bucket = getInitBucket(frozenCtx.seg, frozenCtx.guard);
+      bucket.splice(frozenCtx.insertAt, 0, ...initStmts);
+
+      const recordRef: RecordRef = {
+        tableIdx: frozenCtx.table.index,
+        recColName,
+        fields: fieldRefs,
+      };
+      return {
+        kind: "reactive",
+        recordRef,
+        parentExpr: trimmed,
+        parentMountExpr: trimmed,
+      };
     }
 
     // Case 1: local source or memo identifier
@@ -216,6 +505,9 @@ export function resolveChildPropBinding(
         }
         return gp;
       }
+      if (gp?.degradedFromReactive && !gp.degradedRecordFields) {
+        return gp;
+      }
     }
     // Case 3: forwarded destructured Reactive<T> prop (foo)
     const destPropKey = parentScope.propsDestructured?.[trimmed];
@@ -229,6 +521,9 @@ export function resolveChildPropBinding(
         }
         return gp;
       }
+      if (gp?.degradedFromReactive && !gp.degradedRecordFields) {
+        return gp;
+      }
     }
     // Case 4: forwarded destructured Context Reactive<T> field (color)
     const destCtx = parentScope.destructuredContexts?.get(trimmed);
@@ -238,6 +533,9 @@ export function resolveChildPropBinding(
           `[Levia] Reactive prop "${propName}" on <${childCompName}> expects Reactive<${expectedScalarType}>, but received Reactive<${destCtx.colRef.type}>.`,
         );
       }
+      return destCtx;
+    }
+    if (destCtx?.degradedFromReactive && !destCtx.degradedRecordFields) {
       return destCtx;
     }
     // Case 5: forwarded whole-object Context Reactive<T> field (theme.color)
@@ -254,7 +552,173 @@ export function resolveChildPropBinding(
         }
         return ctxBinding;
       }
+      if (ctxBinding?.degradedFromReactive && !ctxBinding.degradedRecordFields) {
+        return ctxBinding;
+      }
     }
+    // Case 5b (prod): frozen <List> item field (item.x) -> degrade to direct __item_* read with zero extra column
+    if (
+      !ctx.hmr &&
+      parentScope.loopItem &&
+      trimmed.startsWith(`${parentScope.loopItem.itemName}.`)
+    ) {
+      const fieldName = trimmed.slice(parentScope.loopItem.itemName.length + 1);
+      const fType = parentScope.loopItem.fields.get(fieldName);
+      if (fType) {
+        const tableIdx = parentScope.table.index;
+        const directRead = formatColRead(
+          `${parentScope.table.archVar}.cols.__item_${fieldName}[__r]`,
+          fType,
+        );
+        return {
+          kind: "plain",
+          degradedFromReactive: true,
+          parentExpr: directRead,
+          parentMountExpr: directRead,
+          emitAccess: (fromIdx, rowVar, idVar, nested) =>
+            formatColRead(
+              makeRowAccessExpr(
+                tableIdx,
+                fromIdx,
+                `__item_${fieldName}`,
+                rowVar,
+                idVar,
+                nested,
+              ),
+              fType,
+            ),
+        };
+      }
+    }
+    // Case 6: arbitrary scalar expression -> synthesize a scoped useMemo<T> column on frozenCtx.table
+    if (expectedScalarType) {
+      const sysRes = rewriteInScope(ctx, trimmed, "expr", parentScope, {
+        mode: "system",
+        rowVar: "__r",
+        idVar: "__id",
+        nextPolicy: "readonly",
+        nextPolicyContext: "useMemo",
+        debugLocals: ctx.debugLocals,
+      });
+      const mountRes = rewriteInScope(ctx, trimmed, "expr", parentScope, {
+        mode: "mount",
+        rowVar: "__r",
+        idVar: "__id",
+        nextPolicy: "readonly",
+        nextPolicyContext: "useMemo",
+        debugLocals: ctx.debugLocals,
+      });
+
+      const depsMap = new Map<string, ColumnRef>();
+      for (const d of sysRes.deps) depsMap.set(`${d.tableIdx}:${d.colName}`, d);
+      const trace = traceCallChain(
+        trimmed,
+        "expr",
+        parentCallGraph,
+        parentReactiveNames,
+        parentListNames,
+      );
+      for (const rName of trace.reactiveReads) {
+        const ref = parentScope.localReactive.get(rName);
+        if (ref) {
+          depsMap.set(`${ref.tableIdx}:${ref.colName}`, ref);
+          continue;
+        }
+        const recRef = parentScope.localRecords.get(rName);
+        if (recRef) {
+          const hasDirectFieldDep = recRef.fields.some((f) =>
+            depsMap.has(`${f.colRef.tableIdx}:${f.colRef.colName}`),
+          );
+          if (!hasDirectFieldDep) {
+            for (const f of recRef.fields) {
+              depsMap.set(`${f.colRef.tableIdx}:${f.colRef.colName}`, f.colRef);
+            }
+          }
+        }
+      }
+      // Prod zero-column degradation: pure constant / 0-dep scalar expression (no __r / __id reads)
+      if (
+        !ctx.hmr &&
+        depsMap.size === 0 &&
+        !sysRes.usesId &&
+        !/\b__r\b/.test(sysRes.code)
+      ) {
+        const wrap = (code: string) =>
+          isAtomicExpression(code) ? code : `(${code})`;
+        const expr = wrap(sysRes.code);
+        const mountExpr = wrap(mountRes.code);
+        return {
+          kind: "plain",
+          degradedFromReactive: true,
+          parentExpr: expr,
+          parentMountExpr: mountExpr,
+        };
+      }
+
+      for (const d of depsMap.values()) {
+        tables[d.tableIdx].subscribed.add(d.colName);
+      }
+
+      let colName = `__prop_${frozenCtx.childPrefix}${propName}`;
+      let suffix = 0;
+      while (frozenCtx.table.memos.has(colName)) {
+        colName = `__prop_${frozenCtx.childPrefix}${propName}_${++suffix}`;
+      }
+      frozenCtx.table.memos.set(colName, { colName, type: expectedScalarType });
+
+      const hookStep: FlattenedHookStep = {
+        kind: "memo",
+        guard: frozenCtx.guard,
+        colName,
+        type: expectedScalarType,
+        sysCode: sysRes.code,
+        sysAst: sysRes.ast,
+        mountCode: mountRes.code,
+        deps: [...depsMap.values()],
+        usesId: sysRes.usesId,
+        selfColReads: sysRes.selfColReads,
+      };
+      frozenCtx.seg.hookSteps.push(hookStep);
+
+      const coercedAst = coerceExprAst(expectedScalarType, cloneAst(sysRes.ast));
+      const initBlock = b.block([
+        b.varDecl("const", "__v", coercedAst),
+        b.exprStmt(
+          b.assign(
+            b.idx(b.memberChain(frozenCtx.table.archVar, "cols", colName), "__r"),
+            b.id("__v"),
+          ),
+        ),
+        b.ifStmt(
+          b.memberChain(frozenCtx.table.archVar, "cols", `${colName}__prev`),
+          b.exprStmt(
+            b.assign(
+              b.idx(
+                b.memberChain(frozenCtx.table.archVar, "cols", `${colName}__prev`),
+                "__r",
+              ),
+              b.id("__v"),
+            ),
+          ),
+        ),
+      ]);
+      const bucket = getInitBucket(frozenCtx.seg, frozenCtx.guard);
+      bucket.splice(frozenCtx.insertAt, 0, initBlock);
+
+      const colRef: ColumnRef = {
+        tableIdx: frozenCtx.table.index,
+        colName,
+        type: expectedScalarType,
+        kind: "memo",
+      };
+      return {
+        kind: "reactive",
+        colRef,
+        parentExpr: trimmed,
+        parentMountExpr: trimmed,
+      };
+    }
+
     throw new Error(
       `[Levia] Reactive prop "${propName}" on <${childCompName}> cannot accept expression "${trimmed}". Pass a useState, useMemo, or Reactive<T> prop directly.`,
     );

@@ -193,7 +193,7 @@ export function rewriteInScope(
   if (scope.propsDestructured) {
     for (const [localName, propKey] of Object.entries(scope.propsDestructured)) {
       const b = scope.propBindings.get(propKey);
-      if (b?.kind === "reactive" && b.recordRef) {
+      if ((b?.kind === "reactive" && b.recordRef) || b?.degradedRecordFields) {
         recordVars.add(localName);
       }
       if (b?.kind === "setter" && b.colRef) {
@@ -211,7 +211,7 @@ export function rewriteInScope(
   }
   if (scope.destructuredContexts) {
     for (const [localName, b] of scope.destructuredContexts) {
-      if (b.kind === "reactive" && b.recordRef) {
+      if ((b.kind === "reactive" && b.recordRef) || b.degradedRecordFields) {
         recordVars.add(localName);
       }
       if (b.kind === "setter" && b.colRef) {
@@ -1033,7 +1033,7 @@ export function rewriteInScope(
 
   const recordPropKeys = new Set<string>();
   for (const [k, b] of scope.propBindings) {
-    if (b.kind === "reactive" && b.recordRef) {
+    if ((b.kind === "reactive" && b.recordRef) || b.degradedRecordFields) {
       recordPropKeys.add(k);
     }
   }
@@ -1070,6 +1070,10 @@ export function rewriteInScope(
             `${objName}.${midProp}`,
           );
         }
+        if (binding?.degradedRecordFields) {
+          const f = binding.degradedRecordFields.get(leafProp);
+          if (f) return opts.mode === "mount" ? f.mountExpr : f.sysExpr;
+        }
       }
       const ctxMap = scope.contextVars?.get(objName);
       if (ctxMap) {
@@ -1081,6 +1085,10 @@ export function rewriteInScope(
             nested,
             `${objName}.${midProp}`,
           );
+        }
+        if (binding?.degradedRecordFields) {
+          const f = binding.degradedRecordFields.get(leafProp);
+          if (f) return opts.mode === "mount" ? f.mountExpr : f.sysExpr;
         }
       }
       return undefined;
@@ -1120,12 +1128,20 @@ export function rewriteInScope(
         if (binding?.kind === "reactive" && binding.recordRef) {
           return maybeDebugRecord(emitRecordFieldRead(binding.recordRef, propKey, nested, objName));
         }
+        if (binding?.degradedRecordFields) {
+          const f = binding.degradedRecordFields.get(propKey);
+          if (f) return maybeDebugRecord(opts.mode === "mount" ? f.mountExpr : f.sysExpr);
+        }
       }
 
       // Destructured Context Reactive<Record> field access: pos.x
       const destCtxBinding = scope.destructuredContexts?.get(objName);
       if (destCtxBinding?.kind === "reactive" && destCtxBinding.recordRef) {
         return maybeDebugRecord(emitRecordFieldRead(destCtxBinding.recordRef, propKey, nested, objName));
+      }
+      if (destCtxBinding?.degradedRecordFields) {
+        const f = destCtxBinding.degradedRecordFields.get(propKey);
+        if (f) return maybeDebugRecord(opts.mode === "mount" ? f.mountExpr : f.sysExpr);
       }
       // Loop item field access: item.id / item.x
       if (scope.loopItem && objName === scope.loopItem.itemName) {

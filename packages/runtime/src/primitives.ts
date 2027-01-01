@@ -84,6 +84,22 @@ export type AnyReactive = {
   readonly [__leviaReactive]: unknown;
 };
 
+/**
+ * Unwraps `Reactive<T>` at JSX call sites so callers can pass either a `Reactive<T>`
+ * reference or a plain/computed `T` expression (including literals), while preserving
+ * strict `Reactive<T>` branding inside the component body (e.g. for `useEffect` deps).
+ */
+export type ReactiveInput<V> = V extends { readonly [__leviaReactive]: infer T }
+  ? V | T
+  : V;
+
+/**
+ * Backend-agnostic JSX `LibraryManagedAttributes` helper for Levia JSX runtimes.
+ */
+export type LeviaManagedAttributes<P> = {
+  [K in keyof P]: ReactiveInput<P[K]>;
+};
+
 type Dependencies = readonly [AnyReactive, ...AnyReactive[]];
 
 // ============================================================================
@@ -167,19 +183,6 @@ export function useResource<T>(
 ): T {
   throw new Error(
     "[Levia] useResource() is a compile-time primitive and must be compiled by @levia/compiler.",
-  );
-}
-
-/**
- * 编译期控制流组件：强制内联的条件分支，每个分支拥有独立代际。
- */
-export function If(_props: {
-  when: unknown;
-  else?: unknown;
-  children?: unknown;
-}): any {
-  throw new Error(
-    "[Levia] <If> is a compile-time control-flow component and must be compiled by @levia/compiler.",
   );
 }
 
